@@ -65,7 +65,7 @@ Measured: 76.75 MB / 360 pages → target 7 MB hit **6.70 MB (8.7 %)** in one tr
 | 40 pages, floor rung (bone) | — | **1.2 s**, 0.81 MB (9.1 %) |
 | 1200 pages, 254.6 MB, target 10 MB | 390 s (and overshot) | **31.3 s → 10.01 MB** (3.9 %) |
 | 100 000 pages, 27 MB | — | **180 s**, 138 MB peak |
-| 300 000 pages, 82 MB | OOM risk (2.25 GB) | **flat 345 MB**, no crash |
+| 300 000 pages, 78.8 MB | OOM risk (2.25 GB) | **8.9 min, flat 345 MB**, 4-level check passed |
 
 What changed:
 
