@@ -52,6 +52,12 @@ Modes:
 Settings (⚙, top right): engine string, thread count (auto ≤ 4), verification level (4 / 2 / off),
 duplicate-page dedup, output filename suffix. A crash writes a log and shows a light dialog on next launch.
 
+**Background conversion.** The batch runs in a foreground service: leave the app, switch apps or lock the
+screen and it keeps going. The notification shows `3/12 · name` and carries a **Stop** action. Android 13+
+asks for notification permission at first launch; file access goes through SAF (you grant the folder each
+run with `takePersistableUriPermission`, so the service can still read it after the UI is gone) — no broad
+storage permission is requested.
+
 If a file fails verification it is marked red and never exported.
 
 ## 3. How the target-size mode works
