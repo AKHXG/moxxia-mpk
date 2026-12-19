@@ -73,6 +73,17 @@ typedef struct {
 } mt_ctx;
 
 /* 解析 + 解码 + 缩放 + 编码一页，结果写进 slot。返回 0 / -10(需栅格化) / -3(内存) */
+
+/* 调试用：读峰值/常驻内存 */
+static int pk_rss(void) {
+    FILE *f = fopen("/proc/self/status", "r");
+    if (!f) return 0;
+    char l[256]; int kb = 0;
+    while (fgets(l, sizeof l, f)) if (!strncmp(l, "VmRSS:", 6)) { kb = atoi(l + 6); break; }
+    fclose(f);
+    return kb / 1024;
+}
+
 static int encode_one(mpk_pdf *d, int i, const mpk_preset *pr, mt_slot *s) {
     mpk_page pi;
     if (mpk_pdf_page(d, i, &pi)) {
@@ -253,6 +264,7 @@ int mpk_pack_pdf_threads(const char *pdf_path, const char *out_path, const mpk_p
         free(shot.jpg);
         if (prc) { bad = 1; if (!first_bad[0]) snprintf(first_bad, sizeof first_bad, "写入第 %d 页失败 rc=%d", i + 1, prc); rc = prc; break; }
         wrote++;
+        if (getenv("MPK_PACK_DBG") && (i % 1000) == 0) fprintf(stderr, "[pack] %d rss=%dMB\n", i, pk_rss());
         if (cb && cb(i + 1, n, ud)) { bad = 1; if (!first_bad[0]) snprintf(first_bad, sizeof first_bad, "已取消"); break; }
     }
 
@@ -339,7 +351,9 @@ static const int MPK_LADDER[][2] = {
     {2000, 82}, {1700, 76}, {1500, 70}, {1350, 66}, {1200, 60},
     {1080, 54}, { 990, 50}, { 930, 46}, { 880, 43}, { 840, 41},
     { 800, 38}, { 770, 36}, { 740, 33}, { 710, 31}, { 680, 29},
-    { 650, 27}, { 620, 24}, { 580, 21}
+    { 650, 27}, { 620, 24}, { 580, 21},
+    /* 极限档：只给"不怕糊、只怕大"的场景（100MB 级扫本想塞进 10MB） */
+    { 520, 18}, { 470, 15}, { 430, 13}
 };
 static const int MPK_LADDER_N = (int)(sizeof MPK_LADDER / sizeof MPK_LADDER[0]);
 

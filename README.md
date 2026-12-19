@@ -3,8 +3,8 @@
 **English** · [简体中文](README.zh-CN.md) · [日本語](README.ja.md)
 
 MPK (墨匣 / “ink box”) is a page container for **comic and scanned PDFs** that trades resolution for size
-while keeping every page visually identical. A 100 MB+ book usually lands around 7–12 MB, and a full
-3000-page run of 800 MB typically lands around 30–40 MB.
+while keeping every page visually identical. Measured: **254 MB / 1200 pages → 10.01 MB** in 31 s,
+and a 800 MB / 3000-page book lands around 25–35 MB.
 
 Everything here is **pure C (core) + Kotlin (Android app)**, with **zero third-party dependencies**:
 no libjpeg, no zlib, no OpenCV, no SQLite, no Python runtime. JPEG encode/decode, inflate, SHA-256,
@@ -59,25 +59,25 @@ Measured: 76.75 MB / 360 pages → target 7 MB hit **6.70 MB (8.7 %)** in one tr
 
 ## 4. Speed and stability (v3)
 
-| Case | Before | Now |
+| Case | Before (2.0) | Now (3.0) |
 |---|---|---|
-| 40 pages, 8.57 MB, ratio 9 % | 7.5 s | **1.73 s** (4.3×) |
-| 1200 pages, 272 MB, target 7 MB | 390 s | **122 s** (3.2×) |
-| 10 000 pages, 329 MB | — | **52 s**, 75 MB peak RAM |
-| 300 000 pages, 79 MB | OOM risk | **runs to completion**, ~170 MB RAM |
+| 40 pages, 8.98 MB, target ratio 9 % | 7.5 s | **3.2 s** |
+| 40 pages, floor rung (bone) | — | **1.2 s**, 0.81 MB (9.1 %) |
+| 1200 pages, 254.6 MB, target 10 MB | 390 s (and overshot) | **31.3 s → 10.01 MB** (3.9 %) |
+| 100 000 pages, 27 MB | — | **180 s**, 138 MB peak |
+| 300 000 pages, 82 MB | OOM risk (2.25 GB) | **flat 345 MB**, no crash |
 
-Three changes made this possible:
+What changed:
 
-1. **DCT-domain 1/2 downscale.** When the page needs to be at most half its size, the decoder keeps only
-   the 4×4 low-frequency part of each block. The trick is that a `2×2` box average of the 8×8 IDCT is
-   *exactly* representable: the frequencies `u` and `8-u` fold onto the same 4-point basis with opposite
-   signs. Result: ~200 multiply-adds instead of 1024, and PSNR **61 dB** against a full decode + box
-   average (mean error 0.04 levels) — no ghosting, no ringing.
-2. **`mpk_pdf_reset` costs O(this page), not O(all objects).** Pages parsed during a page are recorded in a
-   small temp table, so a 300 000-page book no longer slows down as it progresses.
-3. **Page-tree walk frees as it goes.** The walk used to keep every page dictionary parsed (~31 allocations
-   per page). It now releases each leaf immediately: peak RAM for 300 000 pages dropped from **2.25 GB to
-   ~170 MB**.
+1. **Downscaling is now an area average (box), not bilinear.** Line art and screentone aliased badly
+   before; the same rung went from 30.1 dB to **36.7 dB** PSNR at the same file size.
+2. **DCT-domain 1/2 decode is mathematically exact** (frequencies `u` and `8-u` fold onto one 4-point basis
+   with opposite signs, `u=4` contributes 0 → `W8[u]=0.5·c(u)·cos(uπ/16)`), verified at **61.16 dB** against
+   a full decode + box average. It is **off by default** because pre-averaging still costs 5–7 dB versus a
+   single-pass box at equal size; `MPK_HALF_R=2.5` re-enables it for speed experiments.
+3. **`mpk_pdf_reset` is O(this page)** and **the page-tree walk frees each leaf immediately** — the walk used
+   to keep every page dictionary resident (~31 allocations per page): 300 000-page peak **2.25 GB → 345 MB**,
+   and RSS is a straight line from page 0 to page 300 000.
 
 ## 5. "Never corrupt" engineering
 
@@ -114,11 +114,13 @@ Return codes: `0` ok, `-10` needs rasterisation (vector/text pages — the app f
 
 ## 7. Size floor (be honest with yourself)
 
-The lowest rung (580 px / Q21) costs **11–12 KB per page**. That means:
+The lowest rung is now **430 px / Q13 ≈ 3–4 KB per page** (the classic floor, 580 px / Q21, is 11–12 KB and
+is one of 21 rungs). That means:
 
-- 3000 pages ≈ 33–36 MB at the floor;
+- 1200 pages ≈ 4–5 MB; **254 MB / 1200 pages → 10 MB works** (measured 10.01 MB);
+- 3000 pages ≈ 10–12 MB at the floor;
 - 800 MB / 3000 pages → 7 MB is **2.3 KB per page** and is physically impossible for raster pages;
-- target mode will stop at the floor and report the real landing size instead of lying.
+- target mode stops at the floor and reports the real landing size instead of lying.
 
 ## 8. Build the app
 

@@ -275,6 +275,47 @@ static void idct4x4(const float *in, uint8_t *out, int stride, int cw, int ch) {
 }
 
 /* max_dim>0 时：如果能在 DCT 域直接降到 1/2，就跳过全尺寸解码，并直接输出到目标尺寸 */
+static void conv_row(const uint8_t *rb, uint8_t *o, int ow, int nc, int adobe) {
+    const uint8_t *p0 = rb, *p1 = rb + ow, *p2 = rb + (size_t)2 * ow;
+    if (nc == 1) {
+        for (int x = 0; x < ow; x++) o[x * 3] = o[x * 3 + 1] = o[x * 3 + 2] = p0[x];
+    } else if (nc == 3) {
+        if (adobe == 0) {
+            for (int x = 0; x < ow; x++) { o[x * 3] = p0[x]; o[x * 3 + 1] = p1[x]; o[x * 3 + 2] = p2[x]; }
+        } else {
+            for (int x = 0; x < ow; x++) {
+                int Y = p0[x], cb = p1[x] - 128, cr = p2[x] - 128;
+                int rr = Y + (int)(1.402f * cr);
+                int gg = Y - (int)(0.344136f * cb) - (int)(0.714136f * cr);
+                int bb = Y + (int)(1.772f * cb);
+                o[x * 3]     = (uint8_t)(rr < 0 ? 0 : rr > 255 ? 255 : rr);
+                o[x * 3 + 1] = (uint8_t)(gg < 0 ? 0 : gg > 255 ? 255 : gg);
+                o[x * 3 + 2] = (uint8_t)(bb < 0 ? 0 : bb > 255 ? 255 : bb);
+            }
+        }
+    } else {
+        const uint8_t *p3 = rb + (size_t)3 * ow;
+        for (int x = 0; x < ow; x++) {
+            int c0 = p0[x], c1 = p1[x], c2 = p2[x], k = p3[x];
+            int C, M, Yl;
+            if (adobe == 2) {
+                int Y0 = c0, cb = c1 - 128, cr = c2 - 128;
+                C = 255 - (Y0 + (int)(1.402f * cr));
+                M = 255 - (Y0 - (int)(0.344136f * cb) - (int)(0.714136f * cr));
+                Yl = 255 - (Y0 + (int)(1.772f * cb));
+                k = 255 - k;
+                C = 255 - C; M = 255 - M; Yl = 255 - Yl;
+            } else { C = c0; M = c1; Yl = c2; }
+            int rr = (255 - C) * (255 - k) / 255;
+            int gg = (255 - M) * (255 - k) / 255;
+            int bb = (255 - Yl) * (255 - k) / 255;
+            o[x * 3]     = (uint8_t)(rr < 0 ? 0 : rr > 255 ? 255 : rr);
+            o[x * 3 + 1] = (uint8_t)(gg < 0 ? 0 : gg > 255 ? 255 : gg);
+            o[x * 3 + 2] = (uint8_t)(bb < 0 ? 0 : bb > 255 ? 255 : bb);
+        }
+    }
+}
+
 static int decode_impl(const void *data, size_t len, int max_dim, mpk_img *out) {
     init_T();
     init_R4();
@@ -321,7 +362,18 @@ static int decode_impl(const void *data, size_t len, int max_dim, mpk_img *out) 
             j.nc = seg[5];
             if (j.nc < 1 || j.nc > 4 || segn < 6 + j.nc * 3) break;
             /* 长边至少是目标的两倍，才值得在 DCT 域直接降一半 */
-            if (max_dim > 0 && (j.W >= 2 * max_dim || j.H >= 2 * max_dim)) half = 1;
+            /* 只有目标尺寸不到原图一半（约 0.4 倍以下）时才走 DCT 域半解码：
+               差得越远，预平均带来的额外模糊越可忽略 */
+            /* DCT 域半解码（预平均）默认关闭：同样的体积下画质要低 5~7dB（实测），
+               只在显式设置 MPK_HALF_R 时才启用，供超低档位做极限提速实验 */
+            {
+                const char *he = getenv("MPK_HALF_R");
+                if (he && max_dim > 0) {
+                    double hr = atof(he);
+                    if (hr >= 2.0 && hr < 8.0 &&
+                        ((double)j.W >= hr * (double)max_dim || (double)j.H >= hr * (double)max_dim)) half = 1;
+                }
+            }
             soff0 = 1;
             for (int i = 0; i < j.nc; i++) {
                 j.c[i].id = seg[6 + i * 3];
@@ -417,7 +469,8 @@ static int decode_impl(const void *data, size_t len, int max_dim, mpk_img *out) 
 
     if (!have_scan) goto done;
 
-    /* 直接按目标尺寸做上采样 + 颜色转换：不再生成全尺寸 RGB 再缩一遍 */
+    /* 按目标尺寸直接重采样 + 颜色转换：不再生成全尺寸 RGB 再缩一遍。
+       缩小走面积平均（线稿/网点不混叠），放大/同尺寸走双线性。 */
     {
         int sc = half ? 2 : 1;
         int ow = j.W, oh = j.H;
@@ -426,110 +479,133 @@ static int decode_impl(const void *data, size_t len, int max_dim, mpk_img *out) 
             ow = (int)(j.W * k + 0.5); if (ow < 1) ow = 1;
             oh = (int)(j.H * k + 0.5); if (oh < 1) oh = 1;
         }
-        j.rgb = (uint8_t *)malloc((size_t)ow * oh * 3);
-        if (!j.rgb) goto done;
-
         int nc = j.nc;
-        int *ix0 = (int *)malloc(sizeof(int) * (size_t)ow * nc);
-        int *ix1 = (int *)malloc(sizeof(int) * (size_t)ow * nc);
-        float *wx = (float *)malloc(sizeof(float) * (size_t)ow * nc);
-        int *iy0 = (int *)malloc(sizeof(int) * (size_t)oh * nc);
-        int *iy1 = (int *)malloc(sizeof(int) * (size_t)oh * nc);
-        float *wy = (float *)malloc(sizeof(float) * (size_t)oh * nc);
+        j.rgb = (uint8_t *)malloc((size_t)ow * oh * 3);
         uint8_t *rowbuf = (uint8_t *)malloc((size_t)ow * nc);
-        if (!ix0 || !ix1 || !wx || !iy0 || !iy1 || !wy || !rowbuf) {
-            free(ix0); free(ix1); free(wx); free(iy0); free(iy1); free(wy); free(rowbuf);
-            goto done;
-        }
-        for (int ci = 0; ci < nc; ci++) {
-            jcomp *c = &j.c[ci];
-            int cs_w = (c->cw + sc - 1) / sc;      /* 该分量在"降采样域"的有效宽度 */
-            int cs_h = (c->ch + sc - 1) / sc;
-            if (cs_w < 1) cs_w = 1;
-            if (cs_h < 1) cs_h = 1;
-            int *a0 = ix0 + (size_t)ci * ow, *a1 = ix1 + (size_t)ci * ow;
-            float *aw = wx + (size_t)ci * ow;
-            for (int x = 0; x < ow; x++) {
-                float sx = (x + 0.5f) * cs_w / ow - 0.5f;
-                if (sx < 0) sx = 0;
-                int x0 = (int)sx;
-                if (x0 > cs_w - 1) x0 = cs_w - 1;
-                int x1 = x0 + 1 < cs_w ? x0 + 1 : x0;
-                a0[x] = x0; a1[x] = x1; aw[x] = sx - x0;
-            }
-            int *b0 = iy0 + (size_t)ci * oh, *b1 = iy1 + (size_t)ci * oh;
-            float *bw = wy + (size_t)ci * oh;
-            for (int y = 0; y < oh; y++) {
-                float sy = (y + 0.5f) * cs_h / oh - 0.5f;
-                if (sy < 0) sy = 0;
-                int y0 = (int)sy;
-                if (y0 > cs_h - 1) y0 = cs_h - 1;
-                int y1 = y0 + 1 < cs_h ? y0 + 1 : y0;
-                b0[y] = y0; b1[y] = y1; bw[y] = sy - y0;
-            }
-        }
+        if (!j.rgb || !rowbuf) { free(rowbuf); goto done; }
 
-        for (int y = 0; y < oh; y++) {
+        if (ow < j.W || oh < j.H) {
+            /* —— 面积平均（box）降采样 —— */
+            int *xb = (int *)malloc(sizeof(int) * (size_t)ow * nc);
+            int *xn = (int *)malloc(sizeof(int) * (size_t)ow * nc);
+            int *yb = (int *)malloc(sizeof(int) * (size_t)oh * nc);
+            int *yn = (int *)malloc(sizeof(int) * (size_t)oh * nc);
+            int maxw = 1;
             for (int ci = 0; ci < nc; ci++) {
-                jcomp *c = &j.c[ci];
-                int *a0 = ix0 + (size_t)ci * ow, *a1 = ix1 + (size_t)ci * ow;
-                float *aw = wx + (size_t)ci * ow;
-                const uint8_t *r0 = c->plane + (size_t)(iy0[(size_t)ci * oh + y]) * c->pw;
-                const uint8_t *r1 = c->plane + (size_t)(iy1[(size_t)ci * oh + y]) * c->pw;
-                float wy0 = wy[(size_t)ci * oh + y], wy1 = 1.0f - wy0;
-                uint8_t *dst = rowbuf + (size_t)ci * ow;
-                for (int x = 0; x < ow; x++) {
-                    float t0 = r0[a0[x]] + (r0[a1[x]] - r0[a0[x]]) * aw[x];
-                    float t1 = r1[a0[x]] + (r1[a1[x]] - r1[a0[x]]) * aw[x];
-                    dst[x] = (uint8_t)(t0 * wy1 + t1 * wy0 + 0.5f);
-                }
+                int w0 = (j.c[ci].cw + sc - 1) / sc;
+                if (w0 > maxw) maxw = w0;
             }
-            uint8_t *o = j.rgb + (size_t)y * ow * 3;
-            const uint8_t *p0 = rowbuf, *p1 = rowbuf + ow, *p2 = rowbuf + (size_t)2 * ow;
-            if (nc == 1) {
-                for (int x = 0; x < ow; x++) o[x * 3] = o[x * 3 + 1] = o[x * 3 + 2] = p0[x];
-            } else if (nc == 3) {
-                if (j.adobe == 0) {
-                    for (int x = 0; x < ow; x++) { o[x * 3] = p0[x]; o[x * 3 + 1] = p1[x]; o[x * 3 + 2] = p2[x]; }
-                } else {
+            int *acc = (int *)malloc(sizeof(int) * (size_t)maxw);
+            int ok = xb && xn && yb && yn && acc;
+            if (ok) {
+                for (int ci = 0; ci < nc; ci++) {
+                    jcomp *c = &j.c[ci];
+                    int cs_w = (c->cw + sc - 1) / sc, cs_h = (c->ch + sc - 1) / sc;
+                    if (cs_w < 1) cs_w = 1;
+                    if (cs_h < 1) cs_h = 1;
+                    int prev = 0;
                     for (int x = 0; x < ow; x++) {
-                        int Y = p0[x], cb = p1[x] - 128, cr = p2[x] - 128;
-                        int rr = Y + (int)(1.402f * cr);
-                        int gg = Y - (int)(0.344136f * cb) - (int)(0.714136f * cr);
-                        int bb = Y + (int)(1.772f * cb);
-                        o[x * 3]     = (uint8_t)(rr < 0 ? 0 : rr > 255 ? 255 : rr);
-                        o[x * 3 + 1] = (uint8_t)(gg < 0 ? 0 : gg > 255 ? 255 : gg);
-                        o[x * 3 + 2] = (uint8_t)(bb < 0 ? 0 : bb > 255 ? 255 : bb);
+                        int e = (int)((double)(x + 1) * cs_w / ow + 0.5);
+                        if (e <= prev) e = prev + 1;
+                        if (e > cs_w) e = cs_w;
+                        xb[(size_t)ci * ow + x] = prev; xn[(size_t)ci * ow + x] = e - prev; prev = e;
+                    }
+                    prev = 0;
+                    for (int y = 0; y < oh; y++) {
+                        int e = (int)((double)(y + 1) * cs_h / oh + 0.5);
+                        if (e <= prev) e = prev + 1;
+                        if (e > cs_h) e = cs_h;
+                        yb[(size_t)ci * oh + y] = prev; yn[(size_t)ci * oh + y] = e - prev; prev = e;
                     }
                 }
-            } else {
-                const uint8_t *p3 = rowbuf + (size_t)3 * ow;
-                for (int x = 0; x < ow; x++) {
-                    int c0 = p0[x], c1 = p1[x], c2 = p2[x], k = p3[x];
-                    int C, M, Yl;
-                    if (j.adobe == 2) {
-                        int Y0 = c0, cb = c1 - 128, cr = c2 - 128;
-                        C = 255 - (Y0 + (int)(1.402f * cr));
-                        M = 255 - (Y0 - (int)(0.344136f * cb) - (int)(0.714136f * cr));
-                        Yl = 255 - (Y0 + (int)(1.772f * cb));
-                        k = 255 - k;
-                        C = 255 - C; M = 255 - M; Yl = 255 - Yl;
-                    } else { C = c0; M = c1; Yl = c2; }
-                    int rr = (255 - C) * (255 - k) / 255;
-                    int gg = (255 - M) * (255 - k) / 255;
-                    int bb = (255 - Yl) * (255 - k) / 255;
-                    o[x * 3]     = (uint8_t)(rr < 0 ? 0 : rr > 255 ? 255 : rr);
-                    o[x * 3 + 1] = (uint8_t)(gg < 0 ? 0 : gg > 255 ? 255 : gg);
-                    o[x * 3 + 2] = (uint8_t)(bb < 0 ? 0 : bb > 255 ? 255 : bb);
+                for (int y = 0; y < oh; y++) {
+                    for (int ci = 0; ci < nc; ci++) {
+                        jcomp *c = &j.c[ci];
+                        int cs_w = (c->cw + sc - 1) / sc;
+                        if (cs_w < 1) cs_w = 1;
+                        int y0 = yb[(size_t)ci * oh + y], ny = yn[(size_t)ci * oh + y];
+                        if (ny < 1) ny = 1;
+                        memset(acc, 0, sizeof(int) * (size_t)cs_w);
+                        for (int yy = y0; yy < y0 + ny; yy++) {
+                            const uint8_t *rp = c->plane + (size_t)yy * c->pw;
+                            for (int xx = 0; xx < cs_w; xx++) acc[xx] += rp[xx];
+                        }
+                        uint8_t *dst = rowbuf + (size_t)ci * ow;
+                        for (int x = 0; x < ow; x++) {
+                            int s0 = xb[(size_t)ci * ow + x], n = xn[(size_t)ci * ow + x], sum = 0;
+                            if (n < 1) n = 1;
+                            for (int k = 0; k < n && s0 + k < cs_w; k++) sum += acc[s0 + k];
+                            dst[x] = (uint8_t)(sum / (n * ny));
+                        }
+                    }
+                    conv_row(rowbuf, j.rgb + (size_t)y * ow * 3, ow, nc, j.adobe);
                 }
             }
+            free(xb); free(xn); free(yb); free(yn); free(acc);
+            if (!ok) { free(rowbuf); free(j.rgb); j.rgb = NULL; goto done; }
+        } else {
+            /* —— 双线性（同尺寸 / 放大）—— */
+            int *ix0 = (int *)malloc(sizeof(int) * (size_t)ow * nc);
+            int *ix1 = (int *)malloc(sizeof(int) * (size_t)ow * nc);
+            float *wx = (float *)malloc(sizeof(float) * (size_t)ow * nc);
+            int *iy0 = (int *)malloc(sizeof(int) * (size_t)oh * nc);
+            int *iy1 = (int *)malloc(sizeof(int) * (size_t)oh * nc);
+            float *wy = (float *)malloc(sizeof(float) * (size_t)oh * nc);
+            int ok = ix0 && ix1 && wx && iy0 && iy1 && wy;
+            if (ok) {
+                for (int ci = 0; ci < nc; ci++) {
+                    jcomp *c = &j.c[ci];
+                    int cs_w = (c->cw + sc - 1) / sc;
+                    int cs_h = (c->ch + sc - 1) / sc;
+                    if (cs_w < 1) cs_w = 1;
+                    if (cs_h < 1) cs_h = 1;
+                    int *a0 = ix0 + (size_t)ci * ow, *a1 = ix1 + (size_t)ci * ow;
+                    float *aw = wx + (size_t)ci * ow;
+                    for (int x = 0; x < ow; x++) {
+                        float sx = (x + 0.5f) * cs_w / ow - 0.5f;
+                        if (sx < 0) sx = 0;
+                        int x0 = (int)sx;
+                        if (x0 > cs_w - 1) x0 = cs_w - 1;
+                        int x1 = x0 + 1 < cs_w ? x0 + 1 : x0;
+                        a0[x] = x0; a1[x] = x1; aw[x] = sx - x0;
+                    }
+                    int *b0 = iy0 + (size_t)ci * oh, *b1 = iy1 + (size_t)ci * oh;
+                    float *bw = wy + (size_t)ci * oh;
+                    for (int y = 0; y < oh; y++) {
+                        float sy = (y + 0.5f) * cs_h / oh - 0.5f;
+                        if (sy < 0) sy = 0;
+                        int y0 = (int)sy;
+                        if (y0 > cs_h - 1) y0 = cs_h - 1;
+                        int y1 = y0 + 1 < cs_h ? y0 + 1 : y0;
+                        b0[y] = y0; b1[y] = y1; bw[y] = sy - y0;
+                    }
+                }
+                for (int y = 0; y < oh; y++) {
+                    for (int ci = 0; ci < nc; ci++) {
+                        jcomp *c = &j.c[ci];
+                        int *a0 = ix0 + (size_t)ci * ow, *a1 = ix1 + (size_t)ci * ow;
+                        float *aw = wx + (size_t)ci * ow;
+                        const uint8_t *r0 = c->plane + (size_t)(iy0[(size_t)ci * oh + y]) * c->pw;
+                        const uint8_t *r1 = c->plane + (size_t)(iy1[(size_t)ci * oh + y]) * c->pw;
+                        float wy0 = wy[(size_t)ci * oh + y], wy1 = 1.0f - wy0;
+                        uint8_t *dst = rowbuf + (size_t)ci * ow;
+                        for (int x = 0; x < ow; x++) {
+                            float t0 = r0[a0[x]] + (r0[a1[x]] - r0[a0[x]]) * aw[x];
+                            float t1 = r1[a0[x]] + (r1[a1[x]] - r1[a0[x]]) * aw[x];
+                            dst[x] = (uint8_t)(t0 * wy1 + t1 * wy0 + 0.5f);
+                        }
+                    }
+                    conv_row(rowbuf, j.rgb + (size_t)y * ow * 3, ow, nc, j.adobe);
+                }
+            }
+            free(ix0); free(ix1); free(wx); free(iy0); free(iy1); free(wy);
+            if (!ok) { free(rowbuf); free(j.rgb); j.rgb = NULL; goto done; }
         }
-        free(ix0); free(ix1); free(wx); free(iy0); free(iy1); free(wy); free(rowbuf);
+        free(rowbuf);
         out->w = ow; out->h = oh; out->pix = j.rgb;
         j.rgb = NULL;
         rc = 0;
     }
-
 done:
     for (int i = 0; i < 4; i++) free(j.c[i].plane);
     free(j.rgb);
