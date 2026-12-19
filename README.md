@@ -54,9 +54,12 @@ duplicate-page dedup, output filename suffix. A crash writes a log and shows a l
 
 **Background conversion.** The batch runs in a foreground service: leave the app, switch apps or lock the
 screen and it keeps going. The notification shows `3/12 · name` and carries a **Stop** action. Android 13+
-asks for notification permission at first launch; file access goes through SAF (you grant the folder each
-run with `takePersistableUriPermission`, so the service can still read it after the UI is gone) — no broad
-storage permission is requested.
+asks for notification permission at first launch. File access works two ways: SAF (you grant the folder each
+run with `takePersistableUriPermission`, so the service can still read it after the UI is gone) **or** the
+built-in path browser — that one asks for storage permission, and on Android 11+ for “All files access”
+(`MANAGE_EXTERNAL_STORAGE`) when you actually want to walk `/sdcard` directly. Nothing is requested silently:
+every grant is explained in a light dialog first. The queue is also written to `files/queue.tsv`, so an
+interrupted batch resumes where it stopped.
 
 If a file fails verification it is marked red and never exported.
 
