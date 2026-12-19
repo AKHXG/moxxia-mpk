@@ -1,0 +1,14 @@
+*.mpk
+*.part
+build/
+android/app/build/
+android/.gradle/
+android/app/.cxx/
+*.apk
+*.zip
+__pycache__/
+samples/*.pdf
+mpkbuild
+
+samples/in/*.pdf
+android/local.properties
