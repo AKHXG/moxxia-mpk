@@ -166,10 +166,19 @@ static void *mt_worker(void *arg) {
     return NULL;
 }
 
+static int g_threads = 0;   /* 0 = 自动 */
+
+void mpk_set_threads(int n) { g_threads = n > 0 ? (n > 8 ? 8 : n) : 0; }
+
+int mpk_get_threads(void) { return g_threads; }
+
 static int auto_threads(void) {
+    if (g_threads > 0) return g_threads;
+    const char *e = getenv("MPK_THREADS");
+    if (e) { int t = atoi(e); if (t > 0 && t <= 8) return t; }
     long n = sysconf(_SC_NPROCESSORS_ONLN);
     if (n < 1) n = 1;
-    if (n > 8) n = 8;
+    if (n > 4) n = 4;      /* 每线程各开一个 PDF 句柄，4 线程是内存/速度的平衡点 */
     return (int)n;
 }
 
@@ -303,7 +312,7 @@ int mpk_pack_pdf(const char *pdf_path, const char *out_path, const mpk_preset *p
 
 /* 抽样估算：返回样本页平均字节数，失败返回 -1 */
 static double sample_avg_bytes(mpk_pdf *d, int n, const mpk_preset *pr, double *dup_out) {
-    int samples = n < 12 ? n : 12;
+    int samples = n < 8 ? n : 8;
     double sum = 0;
     int got = 0;
     uint8_t dig[32][12];      /* 样本页像素的 SHA-256，用来估"不同页比例" */
@@ -353,7 +362,9 @@ static const int MPK_LADDER[][2] = {
     { 800, 38}, { 770, 36}, { 740, 33}, { 710, 31}, { 680, 29},
     { 650, 27}, { 620, 24}, { 580, 21},
     /* 极限档：只给"不怕糊、只怕大"的场景（100MB 级扫本想塞进 10MB） */
-    { 520, 18}, { 470, 15}, { 430, 13}
+    { 520, 18}, { 470, 15}, { 430, 13},
+    /* 保底档：保证"任何源都能压到 10 倍以内"（约 2~2.5KB/页） */
+    { 380, 11}, { 340, 9}
 };
 static const int MPK_LADDER_N = (int)(sizeof MPK_LADDER / sizeof MPK_LADDER[0]);
 
@@ -465,6 +476,64 @@ int mpk_pack_pdf_target(const char *pdf_path, const char *out_path, uint64_t tar
         snprintf(rep, cap, "%s · 目标 %.2f MB → %.2f MB · %dpx/Q%d",
                  rep1, target_bytes / 1048576.0, fs / 1048576.0,
                  MPK_LADDER[used_rung][0], MPK_LADDER[used_rung][1]);
+    }
+    return 0;
+}
+
+/* 保证压缩比：目标 = 原文件 / ratio，宁可多打几轮也要压到目标以下（压不动就停在最低档并如实回报） */
+int mpk_pack_pdf_guaranteed(const char *pdf_path, const char *out_path, int ratio, int gray_mode,
+                            int dedup, int sha, mpk_stats *st, char *rep, size_t cap,
+                            mpk_progress_fn cb, void *ud) {
+    if (ratio < 2) ratio = 2;
+    struct stat sb;
+    if (stat(pdf_path, &sb) != 0) return -11;
+    uint64_t src = (uint64_t)sb.st_size;
+    uint64_t target = src / (uint64_t)ratio;
+    if (!target) target = 1;
+
+    int pick = MPK_LADDER_N - 1;
+    mpk_pdf *d = NULL;
+    if (mpk_pdf_open(&d, pdf_path) == 0) {
+        int n = mpk_pdf_page_count(d);
+        mpk_preset bp; mpk_preset_balanced(&bp);
+        double dup = 1.0;
+        double avg = n > 0 ? sample_avg_bytes(d, n, &bp, &dup) : -1;
+        mpk_pdf_close(d);
+        if (avg > 0) {
+            if (dup < 0.02) dup = 0.02;
+            double est = avg * (double)n * dup;
+            double dim = (double)bp.max_dim * pow((double)target / est, 1.0 / MPK_EXPO);
+            pick = rung_by_dim(dim);
+        }
+    }
+
+    uint64_t sz = 0;
+    int rc = 0;
+    for (int t = 0; t < 3; t++) {
+        mpk_preset pr;
+        rung_preset(pick, gray_mode, dedup, sha, &pr);
+        mpk_stats s2;
+        memset(&s2, 0, sizeof s2);
+        rc = mpk_pack_pdf(pdf_path, out_path, &pr, &s2, rep, cap, cb, ud);
+        if (rc) return rc;
+        struct stat ob;
+        sz = stat(out_path, &ob) == 0 ? (uint64_t)ob.st_size : s2.out_bytes;
+        if (st) *st = s2;
+        if (sz <= target || pick >= MPK_LADDER_N - 1) break;
+        /* 按实测体积一次性跳到该去的档（体积 ∝ 边长^2.2），比一档一档试快得多 */
+        double k = pow((double)target / (double)sz, 1.0 / MPK_EXPO);
+        double nd = (double)MPK_LADDER[pick][0] * k;
+        int nx = rung_by_dim(nd);
+        if (nx <= pick) nx = pick + 1;             /* 至少往下走一档，保证收敛 */
+        if (nx > MPK_LADDER_N - 1) nx = MPK_LADDER_N - 1;
+        pick = nx;
+    }
+    if (rep) {
+        char tmp[256];
+        snprintf(tmp, sizeof tmp, "%s", rep);
+        snprintf(rep, cap, "%s · 保证 ≥%d× → %.2fMB / 原 %.2fMB = %.1f×",
+                 tmp, ratio, sz / 1048576.0, (double)src / 1048576.0,
+                 sz ? (double)src / (double)sz : 0.0);
     }
     return 0;
 }

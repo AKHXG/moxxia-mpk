@@ -31,6 +31,16 @@ int mpk_pack_pdf(const char *pdf_path, const char *out_path, const mpk_preset *p
 
 /* 从栅格目录打包：dir/p%05d.rgb，文件头 8 字节 = w,h (LE u32) 后接 RGB 数据。
    供 App 端用系统渲染器栅格化后调用（矢量/文字/CCITT/JBIG2 等页面的兜底路径）。 */
+/* 保证压缩比（至少压到 原文件/ratio 以下）；ratio>=2 */
+
+/* 并发线程数（0=自动，按核数但不超过 4）；对后续所有打包调用生效 */
+void mpk_set_threads(int n);
+int  mpk_get_threads(void);
+
+int mpk_pack_pdf_guaranteed(const char *pdf_path, const char *out_path, int ratio, int gray_mode,
+                            int dedup, int sha, mpk_stats *st, char *rep, size_t cap,
+                            mpk_progress_fn cb, void *ud);
+
 int mpk_pack_rgbdir(const char *dir, int count, const char *out_path, const char *src_name,
                     uint64_t src_size, const mpk_preset *pr, mpk_stats *st,
                     char *rep, size_t cap, mpk_progress_fn cb, void *ud);

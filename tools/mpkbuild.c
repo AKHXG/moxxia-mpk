@@ -54,7 +54,7 @@ static int peak_rss_mb(void) {
 }
 
 static int pack_one_t(const char *in, const char *out, const mpk_preset *pr, int quiet,
-                      double target_ratio, double target_mb) {
+                      double target_ratio, double target_mb, int guarantee) {
     struct stat st_in;
     if (stat(in, &st_in)) { printf("[跳过] 无法读取 %s\n", in); return 1; }
     double t0 = now_s();
@@ -62,7 +62,10 @@ static int pack_one_t(const char *in, const char *out, const mpk_preset *pr, int
     memset(&st, 0, sizeof st);
     char rep[512] = {0};
     int rc;
-    if (target_ratio > 0 || target_mb > 0) {
+    if (guarantee >= 2) {
+        rc = mpk_pack_pdf_guaranteed(in, out, guarantee, pr->gray, pr->dedup, pr->sha,
+                                     &st, rep, sizeof rep, NULL, NULL);
+    } else if (target_ratio > 0 || target_mb > 0) {
         uint64_t tb = target_mb > 0 ? (uint64_t)(target_mb * 1048576.0)
                                     : (uint64_t)((double)st_in.st_size * target_ratio / 100.0);
         rc = mpk_pack_pdf_target(in, out, tb, pr->gray, pr->dedup, pr->sha, &st, rep, sizeof rep, NULL, NULL);
@@ -94,7 +97,7 @@ static int pack_one_t(const char *in, const char *out, const mpk_preset *pr, int
 }
 
 static int pack_one(const char *in, const char *out, const mpk_preset *pr, int quiet) {
-    return pack_one_t(in, out, pr, quiet, 0, 0);
+    return pack_one_t(in, out, pr, quiet, 0, 0, 0);
 }
 
 static int cmd_pack(int argc, char **argv) {
@@ -102,6 +105,7 @@ static int cmd_pack(int argc, char **argv) {
     mpk_preset pr; mpk_preset_balanced(&pr);
     int quiet = 0;
     double target_mb = 0, target_ratio = 0;
+    int guarantee = 0;
     for (int i = 2; i < argc; i++) {
         if (!strcmp(argv[i], "--preset") && i + 1 < argc) {
             i++;
@@ -122,6 +126,7 @@ static int cmd_pack(int argc, char **argv) {
         else if (!strcmp(argv[i], "--outdir") && i + 1 < argc) outdir = argv[++i];
         else if (!strcmp(argv[i], "--target-mb") && i + 1 < argc) target_mb = atof(argv[++i]);
         else if (!strcmp(argv[i], "--target-ratio") && i + 1 < argc) target_ratio = atof(argv[++i]);
+        else if (!strcmp(argv[i], "--guarantee") && i + 1 < argc) guarantee = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--quiet")) quiet = 1;
         else if (!in) in = argv[i];
         else if (!out) out = argv[i];
@@ -161,7 +166,7 @@ static int cmd_pack(int argc, char **argv) {
             char op[4096];
             snprintf(op, sizeof op, "%s/%.*s.mpk", od, (int)(strlen(base) - 4), base);
             printf("[%d/%d] ", i + 1, nf); fflush(stdout);
-            int r = pack_one_t(files[i], op, &pr, quiet, target_ratio, target_mb);
+            int r = pack_one_t(files[i], op, &pr, quiet, target_ratio, target_mb, guarantee);
             struct stat a1, a2;
             if (!r && !stat(files[i], &a1) && !stat(op, &a2)) { sin += (uint64_t)a1.st_size; sout += (uint64_t)a2.st_size; }
             if (r) failc++; else okc++;
@@ -182,7 +187,7 @@ static int cmd_pack(int argc, char **argv) {
         strncat(tmp, ".mpk", sizeof tmp - strlen(tmp) - 1);
         op = tmp;
     }
-    return pack_one_t(in, op, &pr, quiet, target_ratio, target_mb);
+    return pack_one_t(in, op, &pr, quiet, target_ratio, target_mb, guarantee);
 }
 
 static int cmd_verify(int argc, char **argv) {

@@ -12,3 +12,6 @@ mpkbuild
 
 samples/in/*.pdf
 android/local.properties
+
+# 4.0 起 App 源码不公开
+android/

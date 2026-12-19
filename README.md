@@ -3,8 +3,9 @@
 **English** · [简体中文](README.zh-CN.md) · [日本語](README.ja.md)
 
 MPK (墨匣 / “ink box”) is a page container for **comic and scanned PDFs** that trades resolution for size
-while keeping every page visually identical. Measured: **254 MB / 1200 pages → 10.01 MB** in 31 s,
-and a 800 MB / 3000-page book lands around 25–35 MB.
+while keeping every page visually identical. Measured: **254 MB / 1200 pages → 23.92 MB (9.4 %)** in 73 s,
+**8.57 MB / 40 pages → 826 KB (9.4 %)** in 1.7 s, and a 800 MB / 3000-page book lands around 30–40 MB.
+4.0 makes **“at least 10× smaller”** the default mode.
 
 Everything here is **pure C (core) + Kotlin (Android app)**, with **zero third-party dependencies**:
 no libjpeg, no zlib, no OpenCV, no SQLite, no Python runtime. JPEG encode/decode, inflate, SHA-256,
@@ -14,32 +15,42 @@ CRC32 and the PDF object parser are all implemented in this repository.
 - Test report (numbers, curves, corruption tests): [`reports/测试报告.md`](reports/测试报告.md)
 - Reference viewer (not in the app): [`viewer/`](viewer/)
 
+**Source policy from 4.0:** the C engine, CLI, spec and reports are open (MIT). The Android app itself is
+**not** published — the APK is the deliverable, and `android/` is not in this repository. Settings → engine
+prints the core version string, so you can always check what the APK is running.
+
 ---
 
 ## 1. What you get
 
 | Artifact | Location | Notes |
 |---|---|---|
-| Android app — compression only | release APK | batch, 3 target modes, per-file verification, export to any folder |
+| Android app — compression only | release APK (source not published) | batch folders, ≥10× / target size / ratio / manual, per-file verification, export to any folder |
 | C core | `core/` | pack / verify / read / target-size search |
 | CLI | `tools/mpkbuild.c` | `pack` · `verify` · `info` · `pages` |
 | Spec | `spec/MPK-1.0.md` | byte-level, write your own reader |
 | Viewer reference | `viewer/` | `ReaderActivity.kt` to merge into your own app |
 | Reports | `reports/` | ratios, speed, memory, PSNR, corruption recovery |
 
-## 2. App usage (two steps)
+## 2. App usage (two steps, light liquid glass)
 
-1. **Step 1 — pick the source folder.** The app walks the tree (up to 8 levels) and lists every `.pdf`
-   it finds with total size. You can also add individual PDFs.
-2. **Step 2 — set the target and pick the output folder.** Tap `输出目录` to choose any folder via SAF.
-   Then `开始批量导出`: for each file it decodes pages → re-encodes → writes the container →
-   **runs the 4-level integrity check** → copies the result to your folder.
+1. **Step 1 — pick the source folder.** The app walks the tree (10 levels) and lists every `.pdf`, `.jpg`,
+   `.png`, `.webp`, `.bmp` it finds with total size. Individual files work too.
+2. **Step 2 — pick compression and the output folder.** Nothing is remembered between runs: you choose the
+   destination folder every time. Then `开始批量导出`: decode → re-encode → write container →
+   **4-level integrity check** → copy into your folder.
 
-Target modes:
+Modes:
 
-- **Ratio** — 5 % / 7 % / 9 % / 12 % of each file's own size.
-- **Target size (MB)** — e.g. `7`; every file is pushed toward that size.
-- **Manual preset** — 2000 px/Q82 … 760 px/Q34, seven rungs.
+- **≥10× (default)** — every file is pushed to at most one tenth of its size. 8.57 MB → 826 KB,
+  254 MB → 23.9 MB, 40 MB → 3.9 MB. If the raster floor (≈3–4 KB/page) is reached first, the app reports the
+  real ratio instead of pretending.
+- **Target size (MB)** — e.g. `7`; each file aims at that size.
+- **Percent of original** — 5 / 8 / 10 / 15 / 20 %.
+- **Manual preset** — 2000 px/Q82 … 580 px/Q21, seven rungs.
+
+Settings (⚙, top right): engine string, thread count (auto ≤ 4), verification level (4 / 2 / off),
+duplicate-page dedup, output filename suffix. A crash writes a log and shows a light dialog on next launch.
 
 If a file fails verification it is marked red and never exported.
 
@@ -122,17 +133,30 @@ is one of 21 rungs). That means:
 - 800 MB / 3000 pages → 7 MB is **2.3 KB per page** and is physically impossible for raster pages;
 - target mode stops at the floor and reports the real landing size instead of lying.
 
-## 8. Build the app
+## 8. Build the engine (the app is not open source)
 
 ```bash
-cd android
-export JAVA_HOME=/path/to/jdk17 ANDROID_HOME=/path/to/android-sdk
-gradle --offline :app:assembleRelease
+gcc -O2 -Icore -o mpkbuild tools/mpkbuild.c core/*.c -lm -lpthread
 ```
 
-NDK builds `libmpk.so` for `arm64-v8a` and `armeabi-v7a`. No network dependency, no Maven artifacts
-beyond the Android Gradle plugin already present in your SDK.
+That is the whole toolchain: a C99 compiler and libm/pthread. The Android app is **not published** from 4.0;
+`android/` is not part of this repository. The APK is the only app artifact, and its Settings screen shows
+the core string (`MPK 4.0 engine / container 1.1 / pure C / zero deps`).
 
-## 9. License
+## 9. What changed in 4.0
+
+- **≥10× guarantee.** `mpk_pack_pdf_guaranteed()` jumps straight to a rung derived from the
+  `bytes ∝ side^2.2` model, then re-derives at most 3 times until the file is at or under `original / 10`.
+- **Images are inputs too.** JPG/PNG/WebP/BMP are decoded once by the platform, handed to the engine as RGB
+  frames and packed exactly like pages.
+- **Light liquid-glass UI** drawn in code, no UI framework: gradient sky with soft light blobs, translucent
+  cards with an inner highlight, 1 px bright edge, a slow specular sweep, and real elevation shadows through
+  an outline provider.
+- **Crash guard.** Uncaught exceptions write thread + engine + device into `files/last_crash.txt`; the next
+  launch shows a light dialog with copy / delete.
+- **Faster.** Sampling drops from 12 to 8 pages, the model jump removes trial runs, threads cap at 4
+  (`MPK_THREADS` overrides), and queued files are processed concurrently.
+
+## 10. License
 
 MIT — see [LICENSE](LICENSE).
