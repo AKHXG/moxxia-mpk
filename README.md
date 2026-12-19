@@ -165,6 +165,8 @@ the core string (`MPK 4.0 engine / container 1.1 / pure C / zero deps`).
   launch shows a light dialog with copy / delete.
 - **Faster.** Sampling drops from 12 to 8 pages, the model jump removes trial runs, threads cap at 4
   (`MPK_THREADS` overrides), and queued files are processed concurrently.
+- **Wrap-up.** Output naming (`name` / `name_date` / `name_size`), a batch summary after finishing
+  (in → out, ratio, elapsed, seconds per file, copyable), and the temp cache is wiped when the batch ends.
 
 ## 10. License
 
