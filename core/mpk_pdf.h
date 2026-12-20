@@ -33,6 +33,10 @@ void mpk_pdf_close(mpk_pdf *d);
 /* 释放上一个页调用产生的临时解析对象，长时间逐页处理时必须调用 */
 void mpk_pdf_reset(mpk_pdf *d);
 
+/* 透明蒙版(SMask)：1 = 合成到白底直接抽取（默认），0 = 视为不可直通、交给外部渲染器 */
+void mpk_pdf_set_smask(int on);
+int  mpk_pdf_get_smask(void);
+
 #ifdef __cplusplus
 }
 #endif

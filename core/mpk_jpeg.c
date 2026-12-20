@@ -4,6 +4,7 @@
 #include <string.h>
 #include <math.h>
 #include <stdio.h>
+#include <pthread.h>
 
 static const int zz[64] = {
     0, 1, 8,16, 9, 2, 3,10,17,24,32,25,18,11, 4, 5,
@@ -15,6 +16,7 @@ static const int zz[64] = {
 /* 正交 DCT 基：T[u][x] = c(u)/2 * cos((2x+1)uπ/16) */
 static float T[8][8];
 static int T_ready = 0;
+static void ensure_init(void);
 static void init_T(void) {
     if (T_ready) return;
     for (int u = 0; u < 8; u++)
@@ -317,8 +319,7 @@ static void conv_row(const uint8_t *rb, uint8_t *o, int ow, int nc, int adobe) {
 }
 
 static int decode_impl(const void *data, size_t len, int max_dim, mpk_img *out) {
-    init_T();
-    init_R4();
+    ensure_init();
     if (!data || len < 4) return -1;
     const uint8_t *p = (const uint8_t *)data, *end = p + len;
     if (p[0] != 0xFF || p[1] != 0xD8) return -1;
@@ -693,6 +694,19 @@ static void build_etab(etab *t, const uint8_t *bits, const uint8_t *vals, int n)
     (void)n;
 }
 
+/* 全局只初始化一次：T 基、R4 表、熵编码表曾在多线程下重复初始化，属数据竞争（4.14 修） */
+static etab dcl, dcc, acl, acc;
+static pthread_once_t g_jpeg_once = PTHREAD_ONCE_INIT;
+static void jpeg_global_init(void) {
+    init_T();
+    init_R4();
+    build_etab(&dcl, dcl_bits, dcl_vals, 12);
+    build_etab(&dcc, dc_c_bits, dcl_vals, 12);
+    build_etab(&acl, acl_bits, acl_vals, 162);
+    build_etab(&acc, ac_c_bits, ac_c_vals, 162);
+}
+static void ensure_init(void) { pthread_once(&g_jpeg_once, jpeg_global_init); }
+
 typedef struct { uint8_t *buf; size_t len, cap; uint32_t acc; int nbits; int err; } wr;
 
 static int w_reserve(wr *w, size_t need) {
@@ -832,17 +846,8 @@ static void enc_block(wr *w, const float *blk, const uint8_t *q, int *pred,
 
 int mpk_jpeg_encode(const uint8_t *rgb, int w, int h, int quality, int subsample, int gray,
                     uint8_t **out, size_t *outlen) {
-    init_T();
+    ensure_init();
     if (!rgb || w <= 0 || h <= 0) return -1;
-    static etab dcl, dcc, acl, acc;
-    static int tables_ready = 0;
-    if (!tables_ready) {
-        build_etab(&dcl, dcl_bits, dcl_vals, 12);
-        build_etab(&dcc, dc_c_bits, dcl_vals, 12);
-        build_etab(&acl, acl_bits, acl_vals, 162);
-        build_etab(&acc, ac_c_bits, ac_c_vals, 162);
-        tables_ready = 1;
-    }
     uint8_t ql[64], qc[64];
     qual_scale(qlum, quality, ql);
     qual_scale(qchr, quality, qc);

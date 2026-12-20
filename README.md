@@ -191,6 +191,23 @@ the core string (`MPK 4.0 engine / container 1.1 / pure C / zero deps`).
   cannot pull a page image from fail outright, with nonsense progress numbers; fixed, and the fallback now
   renders at 2000px.
 
+- **4.14 fixes (important).** The inflate core kept its Huffman tables in `static` storage, so two worker
+  threads decompressing at the same time overwrote each other's tables — big Flate-heavy PDFs died with a
+  random "FlateDecode failed" (reproduced on a 35-page doujin PDF, page 3). The tables are now per-call.
+  The fixed-table distance codes 30/31 are legitimately unused, so their "incomplete tree" result is no
+  longer treated as a corrupt stream. JPEG's DCT basis, resample tables and entropy tables now initialise
+  through `pthread_once`.
+
+- **Transparent pages (SMask).** Pages whose image is split into a colour layer plus a `/SMask` were
+  previously rejected (`-2`) and had to be re-rendered by the platform. The engine now decodes the mask,
+  resamples it to the colour layer and composites `out = img*a + 255*(1-a)`, so they pack directly — faster
+  and closer to the original than rendering. Settings has a switch: *direct composite (default)* vs
+  *system render* as a fallback.
+
+- **Desktop build.** `mpk` is a single static binary for Linux/macOS/WSL with the same engine:
+  `mpk pack <pdf|dir> --outdir <dir> --guarantee 10`, plus `verify` / `info` / `pages` and a
+  `批量压缩.sh` wrapper.
+
 ## 10. License
 
 MIT — see [LICENSE](LICENSE).

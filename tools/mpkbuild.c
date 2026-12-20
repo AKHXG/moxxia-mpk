@@ -264,13 +264,29 @@ static int cmd_pages(int argc, char **argv) {
 }
 
 int main(int argc, char **argv) {
-    if (argc < 2) {
-        printf("MPK 墨匣工具 mpkbuild 1.0\n"
-               "  pack   <输入.pdf|目录> [输出] [--preset ...]  打包\n"
-               "  verify <file.mpk> [--level 1-4]               完整性校验\n"
-               "  info   <file.mpk>                             查看信息\n"
-               "  pages  <file.mpk> <目录>                      导出页面\n");
-        return 64;
+    if (argc < 2 || !strcmp(argv[1], "help") || !strcmp(argv[1], "--help") || !strcmp(argv[1], "-h")) {
+        printf("墨匣 MPK 命令行 4.14（纯 C 零依赖，Linux / macOS / Windows-MSYS）\n"
+               "\n"
+               "用法：\n"
+               "  mpk pack <输入.pdf|目录> [输出.mpk|输出目录] [选项]\n"
+               "  mpk verify <file.mpk> [--level 1-4]      完整性校验（1 快 4 最严）\n"
+               "  mpk info <file.mpk>                      查看页数/体积/校验\n"
+               "  mpk pages <file.mpk> <目录>              导出页面为 PPM\n"
+               "\n"
+               "常用选项：\n"
+               "  --guarantee 10        至少压到原来的 1/10（推荐，够不到会报实际倍数）\n"
+               "  --target-ratio 9      压到原体积 9%%\n"
+               "  --target-mb 7         压到目标总体积（约 7MB）\n"
+               "  --max-dim N           最长边像素上限（默认按预设）\n"
+               "  --quality Q           JPEG 质量 1-100\n"
+               "  --gray auto|on|off    黑白页灰度化（扫描漫画默认 auto）\n"
+               "  --preset balanced|high|extreme|ultra\n"
+               "  --outdir 目录         目录批量输出位置\n"
+               "  --quiet               只报错误\n"
+               "\n"
+               "例：mpk pack ~/漫画 --outdir ~/输出 --guarantee 10\n"
+               "环境变量：MPK_THREADS 线程数 / MPK_SHARP 锐化(0 关) / MPK_SMASK 0 关闭透明页直通\n");
+        return argc < 2 ? 64 : 0;
     }
     if (!strcmp(argv[1], "pack")) return cmd_pack(argc, argv);
     if (!strcmp(argv[1], "verify")) return cmd_verify(argc, argv);

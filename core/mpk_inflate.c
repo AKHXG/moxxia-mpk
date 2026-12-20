@@ -126,30 +126,28 @@ static int stored(state *s) {
 }
 
 static int fixed(state *s) {
-    static short lencnt[MAXBITS + 1], lensym[FIXLCODES];
-    static short distcnt[MAXBITS + 1], distsym[MAXDCODES];
-    static huffman lencode = {lencnt, lensym}, distcode = {distcnt, distsym};
-    static int built = 0;
-    if (!built) {
-        short lengths[FIXLCODES];
-        int sym = 0;
-        for (; sym < 144; sym++) lengths[sym] = 8;
-        for (; sym < 256; sym++) lengths[sym] = 9;
-        for (; sym < 280; sym++) lengths[sym] = 7;
-        for (; sym < FIXLCODES; sym++) lengths[sym] = 8;
-        construct(&lencode, lengths, FIXLCODES);
-        for (sym = 0; sym < MAXDCODES; sym++) lengths[sym] = 5;
-        construct(&distcode, lengths, MAXDCODES);
-        built = 1;
-    }
+    /* 表必须放在栈上：多线程同时解压时 static 表会互相踩（4.14 修的并发 bug） */
+    short lencnt[MAXBITS + 1], lensym[FIXLCODES];
+    short distcnt[MAXBITS + 1], distsym[MAXDCODES];
+    huffman lencode = {lencnt, lensym}, distcode = {distcnt, distsym};
+    short lengths[FIXLCODES];
+    int sym = 0;
+    for (; sym < 144; sym++) lengths[sym] = 8;
+    for (; sym < 256; sym++) lengths[sym] = 9;
+    for (; sym < 280; sym++) lengths[sym] = 7;
+    for (; sym < FIXLCODES; sym++) lengths[sym] = 8;
+    /* 固定表的距离码 30/31 不参与编码，construct 返回"不完整"是正常的，不能当失败 */
+    (void)construct(&lencode, lengths, FIXLCODES);
+    for (sym = 0; sym < MAXDCODES; sym++) lengths[sym] = 5;
+    (void)construct(&distcode, lengths, MAXDCODES);
     return codes(s, &lencode, &distcode);
 }
 
 static int dynamic(state *s) {
     short lengths[MAXLCODES + MAXDCODES];
-    static short lencnt[MAXBITS + 1], lensym[MAXLCODES];
-    static short distcnt[MAXBITS + 1], distsym[MAXDCODES];
-    static huffman lencode = {lencnt, lensym}, distcode = {distcnt, distsym};
+    short lencnt[MAXBITS + 1], lensym[MAXLCODES];
+    short distcnt[MAXBITS + 1], distsym[MAXDCODES];
+    huffman lencode = {lencnt, lensym}, distcode = {distcnt, distsym};
     static const short order[19] = {16,17,18,0,8,7,9,6,10,5,11,4,12,3,13,2,14,1,15};
 
     int nlen = bits(s, 5); if (s->err) return -1;

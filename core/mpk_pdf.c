@@ -871,7 +871,13 @@ static int dbg_rss(void) {
     fclose(f);
     return kb / 1024;
 }
+static int g_smask = 1;   /* 1 = 透明页直通合成到白底 */
+
 int mpk_pdf_open(mpk_pdf **out, const char *path) {
+    {   /* 环境变量开关：MPK_SMASK=0 关闭透明页直通（交给外部渲染器） */
+        static int env_done = 0;
+        if (!env_done) { env_done = 1; const char *e = getenv("MPK_SMASK"); if (e) g_smask = atoi(e) ? 1 : 0; }
+    }
     /* 用 mmap 而不是整读文件：几百 MB 的漫画 PDF 不会占满内存 */
     int fd = open(path, O_RDONLY);
     if (fd < 0) return -1;
@@ -1057,8 +1063,46 @@ int mpk_pdf_page(mpk_pdf *d, int idx, mpk_page *pi) {
     return 0;
 }
 
+/* 透明蒙版(SMask)处理开关：1 = 按蒙版合成到白底（默认），0 = 当作不能直通、交给渲染器 */
+void mpk_pdf_set_smask(int on) { g_smask = on ? 1 : 0; }
+int  mpk_pdf_get_smask(void) { return g_smask; }
+
+static int decode_image_d(struct mpk_pdf *d, pobj *x, mpk_img *img, char *err, size_t errcap, int depth);
+
+
+/* 按透明蒙版（灰度图）把图像合成到白底：out = img*a + 255*(1-a) */
+static int apply_smask(struct mpk_pdf *d, pobj *mask, mpk_img *img,
+                       char *err, size_t errcap, int depth) {
+    mpk_img m;
+    memset(&m, 0, sizeof m);
+    if (decode_image_d(d, mask, &m, err, errcap, depth + 1) != 0) {
+        if (err && errcap) snprintf(err, errcap, "蒙版解码失败");
+        return -2;
+    }
+    if (m.w <= 0 || m.h <= 0 || !m.pix) { mpk_img_free(&m); return -2; }
+    for (int y = 0; y < img->h; y++) {
+        int my = (int)((long)y * m.h / img->h); if (my >= m.h) my = m.h - 1;
+        const uint8_t *mrow = m.pix + (size_t)my * m.w * 3;
+        uint8_t *o = img->pix + (size_t)y * img->w * 3;
+        for (int x = 0; x < img->w; x++) {
+            int mx = (int)((long)x * m.w / img->w); if (mx >= m.w) mx = m.w - 1;
+            int a = mrow[mx * 3];
+            if (a >= 255) continue;
+            int inv = 255 - a;
+            for (int c = 0; c < 3; c++)
+                o[x * 3 + c] = (uint8_t)((o[x * 3 + c] * a + 255 * inv + 127) / 255);
+        }
+    }
+    mpk_img_free(&m);
+    return 0;
+}
+
 /* 把图像 XObject 解码为 RGB */
 static int decode_image(struct mpk_pdf *d, pobj *x, mpk_img *img, char *err, size_t errcap) {
+    return decode_image_d(d, x, img, err, errcap, 0);
+}
+
+static int decode_image_d(struct mpk_pdf *d, pobj *x, mpk_img *img, char *err, size_t errcap, int depth) {
     if (!x || x->t != T_STREAM) return -1;
     pobj *w = resolve(d, dict_get(d, x, "Width"));
     pobj *h = resolve(d, dict_get(d, x, "Height"));
@@ -1066,8 +1110,8 @@ static int decode_image(struct mpk_pdf *d, pobj *x, mpk_img *img, char *err, siz
     int W = (int)w->i, H = (int)h->i;
     if (W <= 0 || H <= 0 || W > 40000 || H > 40000) { snprintf(err, errcap, "图像尺寸异常"); return -1; }
 
-    pobj *smask = resolve(d, dict_get(d, x, "SMask"));
-    if (smask) { snprintf(err, errcap, "带透明蒙版(SMask)"); return -2; }
+    pobj *smask = depth < 2 ? resolve(d, dict_get(d, x, "SMask")) : NULL;
+    if (smask && !g_smask) { snprintf(err, errcap, "带透明蒙版(SMask)"); return -2; }
 
     pobj *fl = resolve(d, dict_get(d, x, "Filter"));
     if (fl && fl->t == T_ARR && fl->n > 0) fl = resolve(d, fl->arr[0]);
@@ -1076,6 +1120,7 @@ static int decode_image(struct mpk_pdf *d, pobj *x, mpk_img *img, char *err, siz
         int rc = mpk_jpeg_decode_max(x->data, x->dlen, d->max_dim, img);
         if (rc == -2) { snprintf(err, errcap, "渐进式 JPEG"); return -2; }
         if (rc) { snprintf(err, errcap, "JPEG 解码失败"); return -1; }
+        if (smask) return apply_smask(d, smask, img, err, errcap, depth);
         return 0;
     }
     if (name_is(fl, "JPXDecode")) { snprintf(err, errcap, "JPEG2000"); return -2; }
