@@ -183,6 +183,10 @@ the core string (`MPK 4.0 engine / container 1.1 / pure C / zero deps`).
 - **CBZ / ZIP input.** Images inside are taken in natural name order (1,2,10 rather than 1,10,2),
   skipping `__MACOSX/` and dotfiles, then packed exactly like PDF pages; the page range also applies.
 
+- **Quality pass (4.12).** A 3×3 unsharp pass after downscale (default 0.35, switchable) buys ~+0.3dB at
+  equal size with visibly crisper lines; an optional 4:4:4 chroma mode helps colour comics (+10~15% size).
+  Measurements show resolution beats JPEG quality at equal bytes, which is how the ladder is ordered.
+
 ## 10. License
 
 MIT — see [LICENSE](LICENSE).

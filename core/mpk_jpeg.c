@@ -464,7 +464,9 @@ static int decode_impl(const void *data, size_t len, int max_dim, mpk_img *out) 
             if (p + 1 < end) p += 2;
             break;
         }
-        p += segn;
+        /* p 指向段长字段，下一段标记 = p + seglen = p + segn + 2。
+           少了这个 +2 时，段尾正好是 0xFF 的段（低画质时量化值 255 很常见）会解析错位。 */
+        p += segn + 2;
     }
 
     if (!have_scan) goto done;
@@ -992,6 +994,44 @@ void mpk_img_free(mpk_img *im) {
     im->w = im->h = 0;
 }
 
+static double g_sharp_override = -1;   /* -1 = 用默认/环境变量 */
+
+void mpk_set_sharp(double v) { g_sharp_override = v < 0 ? 0 : (v > 1.5 ? 1.5 : v); }
+
+double mpk_sharp_default(void) {
+    static double g = -1;
+    if (g < 0) {
+        const char *e = getenv("MPK_SHARP");
+        g = e ? atof(e) : 0.35;
+        if (g > 1.5) g = 1.5;
+        if (g < 0) g = 0;
+    }
+    return g_sharp_override >= 0 ? g_sharp_override : g;
+}
+
+/* 3x3 反锐化（中心 - 四邻均值），amount 0.3~0.5；就地修改 */
+void mpk_img_sharpen(mpk_img *im, double amount) {
+    if (!im || !im->pix || im->w < 3 || im->h < 3 || amount <= 0.01) return;
+    int nw = im->w, nh = im->h;
+    uint8_t *tmp = (uint8_t *)malloc((size_t)nw * nh * 3);
+    if (!tmp) return;
+    memcpy(tmp, im->pix, (size_t)nw * nh * 3);
+    for (int y = 0; y < nh; y++) {
+        int ym = y > 0 ? y - 1 : 0, yp = y + 1 < nh ? y + 1 : nh - 1;
+        for (int x = 0; x < nw; x++) {
+            int xm = x > 0 ? x - 1 : 0, xp = x + 1 < nw ? x + 1 : nw - 1;
+            for (int c = 0; c < 3; c++) {
+                double ctr = tmp[((size_t)y * nw + x) * 3 + c];
+                double nb = (tmp[((size_t)y * nw + xm) * 3 + c] + tmp[((size_t)y * nw + xp) * 3 + c] +
+                             tmp[((size_t)ym * nw + x) * 3 + c] + tmp[((size_t)yp * nw + x) * 3 + c]) / 4.0;
+                double v = ctr + amount * (ctr - nb);
+                im->pix[((size_t)y * nw + x) * 3 + c] = (uint8_t)(v < 0 ? 0 : (v > 255 ? 255 : v));
+            }
+        }
+    }
+    free(tmp);
+}
+
 int mpk_img_fit(const mpk_img *src, int max_dim, mpk_img *dst) {
     if (!src || !src->pix || src->w <= 0 || src->h <= 0) return -1;
     int w = src->w, h = src->h;
@@ -1051,6 +1091,9 @@ int mpk_img_fit(const mpk_img *src, int max_dim, mpk_img *dst) {
         if (ysrc >= h) ysrc = h - 1;
     }
     free(col); free(acc); free(cnt);
+
+    /* 缩小后轻度反锐化：等体积下线条更利落 */
+    if ((double)w / nw > 1.15) mpk_img_sharpen(dst, mpk_sharp_default());
     return 0;
 }
 

@@ -37,6 +37,10 @@ int mpk_pack_pdf(const char *pdf_path, const char *out_path, const mpk_preset *p
 void mpk_set_threads(int n);
 int  mpk_get_threads(void);
 
+/* 色度子采样：1 = 4:2:0（默认，体积小），0 = 4:4:4（彩色细节更利落） */
+void mpk_set_subsample(int v);
+int  mpk_get_subsample(void);
+
 /* 抽样预估整本体积（字节）；<0 为错误码（-11 打不开 / -10 需栅格化） */
 double mpk_estimate_pdf(const char *pdf_path, const mpk_preset *pr, int *pages_out, double *dup_out);
 

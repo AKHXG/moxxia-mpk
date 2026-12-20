@@ -10,12 +10,14 @@
 #include <stdlib.h>
 #include <string.h>
 
-void mpk_preset_balanced(mpk_preset *p) { p->max_dim = 1600; p->quality = 74; p->subsample = 1; p->gray = 2; p->dedup = 1; p->sha = 1; }
+static int g_sub = 1;   /* 1 = 4:2:0（默认，体积小）；0 = 4:4:4（彩色细节更利落） */
+
+void mpk_preset_balanced(mpk_preset *p) { p->max_dim = 1600; p->quality = 74; p->subsample = g_sub; p->gray = 2; p->dedup = 1; p->sha = 1; }
 void mpk_preset_high(mpk_preset *p)     { p->max_dim = 2000; p->quality = 82; p->subsample = 1; p->gray = 2; p->dedup = 1; p->sha = 1; }
 void mpk_preset_extreme(mpk_preset *p)  { p->max_dim = 1280; p->quality = 64; p->subsample = 1; p->gray = 2; p->dedup = 1; p->sha = 1; }
 void mpk_preset_ultra(mpk_preset *p)    { p->max_dim = 1080; p->quality = 56; p->subsample = 1; p->gray = 2; p->dedup = 1; p->sha = 1; }
 void mpk_preset_economy(mpk_preset *p)  { p->max_dim = 960;  p->quality = 48; p->subsample = 1; p->gray = 2; p->dedup = 1; p->sha = 1; }
-void mpk_preset_extreme2(mpk_preset *p) { p->max_dim = 880;  p->quality = 40; p->subsample = 1; p->gray = 2; p->dedup = 1; p->sha = 1; }
+void mpk_preset_extreme2(mpk_preset *p) { p->max_dim = 880;  p->quality = 40; p->subsample = g_sub; p->gray = 2; p->dedup = 1; p->sha = 1; }
 void mpk_preset_bone(mpk_preset *p)     { p->max_dim = 760;  p->quality = 34; p->subsample = 1; p->gray = 2; p->dedup = 1; p->sha = 1; }
 
 /* 判断是否近似灰度图 */
@@ -111,6 +113,10 @@ static int encode_one(mpk_pdf *d, int i, const mpk_preset *pr, mt_slot *s) {
     }
     mpk_img_free(&im);
 
+    /* 解码阶段已经缩过（DCT 域降采样），补一层反锐化，线条更利落 */
+    if (pi.img_w > 0 && (double)pi.img_w / (fit.w > 0 ? fit.w : 1) > 1.15)
+        mpk_img_sharpen(&fit, mpk_sharp_default());
+
     int use_gray = pr->gray == 1 || (pr->gray == 2 && nearly_gray(&fit));
     if (use_gray && pr->gray != 1) to_gray(&fit);
 
@@ -165,6 +171,9 @@ static void *mt_worker(void *arg) {
     if (d && d != c->d0) mpk_pdf_close(d);
     return NULL;
 }
+
+void mpk_set_subsample(int v) { g_sub = v ? 1 : 0; }
+int  mpk_get_subsample(void) { return g_sub; }
 
 static int g_threads = 0;   /* 0 = 自动 */
 
@@ -388,10 +397,11 @@ static const int MPK_LADDER_N = (int)(sizeof MPK_LADDER / sizeof MPK_LADDER[0]);
 
 static void rung_preset(int i, int gray_mode, int dedup, int sha, mpk_preset *p) {
     mpk_preset_balanced(p);
+    p->subsample = g_sub;
     p->max_dim = MPK_LADDER[i][0];
     p->quality = MPK_LADDER[i][1];
     p->gray = gray_mode;
-    p->subsample = 1;
+    p->subsample = g_sub;
     p->dedup = dedup;
     p->sha = sha;
 }
@@ -527,7 +537,7 @@ int mpk_pack_pdf_guaranteed(const char *pdf_path, const char *out_path, int rati
 
     uint64_t sz = 0;
     int rc = 0;
-    for (int t = 0; t < 3; t++) {
+    for (int t = 0; t < 4; t++) {
         mpk_preset pr;
         rung_preset(pick, gray_mode, dedup, sha, &pr);
         mpk_stats s2;
@@ -537,6 +547,10 @@ int mpk_pack_pdf_guaranteed(const char *pdf_path, const char *out_path, int rati
         struct stat ob;
         sz = stat(out_path, &ob) == 0 ? (uint64_t)ob.st_size : s2.out_bytes;
         if (st) *st = s2;
+        if (getenv("MPK_PACK_DBG"))
+            fprintf(stderr, "[guar] t=%d pick=%d dim=%d q=%d sz=%lluKB target=%lluKB\n",
+                    t, pick, MPK_LADDER[pick][0], MPK_LADDER[pick][1],
+                    (unsigned long long)(sz / 1024), (unsigned long long)(target / 1024));
         if (sz <= target || pick >= MPK_LADDER_N - 1) break;
         /* 按实测体积一次性跳到该去的档（体积 ∝ 边长^2.2），比一档一档试快得多 */
         double k = pow((double)target / (double)sz, 1.0 / MPK_EXPO);

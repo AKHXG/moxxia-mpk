@@ -25,6 +25,11 @@ int  mpk_jpeg_decode_max(const void *data, size_t len, int max_dim, mpk_img *out
 int  mpk_jpeg_encode(const uint8_t *rgb, int w, int h, int quality, int subsample, int gray,
                      uint8_t **out, size_t *outlen);
 
+/* 缩小后细节增强（3x3 反锐化）；amount 0.3~0.5，0 关闭，MPK_SHARP 可覆盖默认 */
+void mpk_img_sharpen(mpk_img *im, double amount);
+double mpk_sharp_default(void);
+void   mpk_set_sharp(double v);   /* 运行时覆盖锐化强度，0 = 关闭 */
+
 /* 等比缩小到最长边 <= max_dim（box 均值，抗摩尔纹）；若已足够小则直接拷贝。
    返回 0 成功。 */
 int  mpk_img_fit(const mpk_img *src, int max_dim, mpk_img *dst);
