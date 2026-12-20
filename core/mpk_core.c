@@ -76,6 +76,7 @@ struct mpk_writer {
     uint32_t *heads, *next;
     uint32_t hcap;
     uint32_t dedup;
+    uint32_t fps_milli;
     int err;
 };
 
@@ -255,6 +256,7 @@ int mpk_writer_end(mpk_writer *w, mpk_stats *st) {
     put64(hdr2 + 96, bak_off);
     put64(hdr2 + 104, index_len);
     put32(hdr2 + 112, MPK_H2_DUAL_IDX | MPK_H2_TAIL_HDR);
+    put32(hdr2 + 56, w->fps_milli);
     put32(hdr2 + 60, mpk_crc32(0, hdr2, 60));
     if (fseek(w->f, 0, SEEK_SET) || write_all(w->f, hdr2, HDR_SIZE)) { mpk_writer_abort(w); return -2; }
 
@@ -523,6 +525,31 @@ int mpk_read_page(const char *path, uint32_t idx, void **out, uint64_t *len,
     if (dpi) *dpi = dp;
     if (page_id) *page_id = pid;
     return 0;
+}
+
+void mpk_writer_set_fps_milli(mpk_writer *w, uint32_t milli) { if (w) w->fps_milli = milli; }
+
+uint32_t mpk_video_fps_milli(const char *path) {
+    FILE *f = path ? fopen(path, "rb") : NULL;
+    if (!f) return 0;
+    uint8_t b[HDR_SIZE];
+    uint32_t v = 0;
+    if (fread(b, 1, HDR_SIZE, f) == HDR_SIZE && !memcmp(b, MPK_MAGIC, 4)) v = get32(b + 56);
+    fclose(f);
+    return v;
+}
+
+int mpk_is_video(const char *path) {
+    FILE *f = path ? fopen(path, "rb") : NULL;
+    if (!f) return 0;
+    uint8_t b[HDR_SIZE];
+    int v = 0;
+    if (fread(b, 1, HDR_SIZE, f) == HDR_SIZE && !memcmp(b, MPK_MAGIC, 4)) {
+        uint16_t fl = get16(b + 6);
+        v = (fl & MPK_FLAG_VIDEO) ? 1 : 0;
+    }
+    fclose(f);
+    return v;
 }
 
 void mpk_free(void *p) { free(p); }

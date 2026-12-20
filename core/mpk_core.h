@@ -19,6 +19,8 @@ extern "C" {
 #define MPK_FLAG_DEDUP      0x0002u  /* 发生过去重（同内容页共用数据块） */
 
 /* codec */
+#define MPK_FLAG_VIDEO     0x0100u  /* 容器里装的是视频（页=帧，或整文件直通） */
+
 #define MPK_CODEC_JPEG 0
 #define MPK_CODEC_WEBP 1
 #define MPK_CODEC_PNG  2
@@ -62,6 +64,10 @@ int  mpk_writer_begin(mpk_writer **w, const char *path, const char *src_name,
                       uint64_t src_size, uint32_t flags, uint32_t page_count);
 int  mpk_writer_put(mpk_writer *w, const mpk_entry *e);
 int  mpk_writer_end(mpk_writer *w, mpk_stats *st);
+/* 视频容器：帧率写进头部的 reserved 字段（×1000），读取时原样取回 */
+void mpk_writer_set_fps_milli(mpk_writer *w, uint32_t milli);
+uint32_t mpk_video_fps_milli(const char *path);
+int  mpk_is_video(const char *path);
 void mpk_writer_abort(mpk_writer *w);
 
 /* 校验。level: 1=头部/尾部 2=+索引 3=+每页CRC32 4=+每页SHA256 + 全文件SHA256

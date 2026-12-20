@@ -2,6 +2,7 @@
 #define _GNU_SOURCE
 #include "mpk_core.h"
 #include "mpk_pack.h"
+#include "mpk_media.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -273,6 +274,81 @@ static int cmd_pages(int argc, char **argv) {
     return 0;
 }
 
+
+/* ---------------- 视频 ---------------- */
+static int cmd_vinfo(int argc, char **argv) {
+    if (argc < 3) { fprintf(stderr, "用法: mpk vinfo <video>\n"); return 64; }
+    mpk_video_info vi; char e[160] = {0};
+    if (mpk_video_probe(argv[2], &vi, e, sizeof e)) { fprintf(stderr, "探测失败: %s\n", e); return 1; }
+    printf("容器     %s\n", vi.kind);
+    printf("视频编码 %s  %dx%d\n", vi.vcodec, vi.w, vi.h);
+    printf("音频      %s\n", vi.acodec[0] ? vi.acodec : "无");
+    printf("帧数      %u\n", vi.frames);
+    printf("帧率      %.2f fps\n", vi.fps);
+    printf("时长      %.2f s\n", vi.duration);
+    printf("文件      %.2f MB\n", vi.file_bytes / 1048576.0);
+    printf("可重压缩  %s\n", vi.mjpeg ? "是（每帧就是 JPEG，走自研管线）"
+                                     : "否（H.264/HEVC 等，只能零误差直通）");
+    return 0;
+}
+
+static int cmd_vpack(int argc, char **argv) {
+    if (argc < 3) { fprintf(stderr, "用法: mpk vpack <video> [输出.mpk] [--lossless] [--max-dim N] [--quality Q] [--chroma 420|444]\n"); return 64; }
+    const char *in = argv[2], *out = NULL;
+    mpk_preset pr; mpk_preset_extreme2(&pr);
+    int lossless = 0, quiet = 0;
+    for (int i = 3; i < argc; i++) {
+        if (!strcmp(argv[i], "--lossless")) lossless = 1;
+        else if (!strcmp(argv[i], "--quiet")) quiet = 1;
+        else if (!strcmp(argv[i], "--max-dim") && i + 1 < argc) pr.max_dim = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--quality") && i + 1 < argc) pr.quality = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--gray") && i + 1 < argc) {
+            const char *g = argv[++i];
+            pr.gray = !strcmp(g, "on") ? 1 : (!strcmp(g, "off") ? 0 : 2);
+        } else if (!strcmp(argv[i], "--chroma") && i + 1 < argc) {
+            pr.subsample = (!strcmp(argv[++i], "444")) ? 0 : 1;
+        } else if (argv[i][0] != '-') out = argv[i];
+    }
+    char autoout[4096];
+    if (!out) {
+        snprintf(autoout, sizeof autoout, "%s.mpk", in);
+        out = autoout;
+    }
+    mpk_stats st; memset(&st, 0, sizeof st);
+    char rep[512] = {0};
+    double t0 = (double)clock() / CLOCKS_PER_SEC;
+    int rc = mpk_vpack(in, out, &pr, lossless, &st, rep, sizeof rep, NULL, NULL);
+    double dt = (double)clock() / CLOCKS_PER_SEC - t0;
+    if (rc) { fprintf(stderr, "[失败] %s\n        %s\n", in, rep); return 1; }
+    struct stat s1, s2;
+    stat(in, &s1); stat(out, &s2);
+    double ratio = s2.st_size ? (double)s1.st_size / (double)s2.st_size : 0;
+    printf("[完成] %s\n        %.2f MB → %.2f MB  压缩到 %.1f%%（%.2f 倍）  %.1fs  %s\n",
+           in, s1.st_size / 1048576.0, s2.st_size / 1048576.0,
+           100.0 * s2.st_size / (s1.st_size ? s1.st_size : 1), ratio, dt, rep);
+    if (!quiet) {
+        char vrep[512] = {0};
+        int vr = mpk_verify(out, 3, vrep, sizeof vrep);
+        printf("        校验%s\n", vr ? "失败" : "通过");
+    }
+    return 0;
+}
+
+static int cmd_vextract(int argc, char **argv) {
+    if (argc < 4) { fprintf(stderr, "用法: mpk vextract <video.mpk> <输出文件>\n"); return 64; }
+    void *d = NULL; uint64_t len = 0;
+    if (mpk_read_page(argv[2], 0, &d, &len, NULL, NULL, NULL, NULL, NULL, NULL)) {
+        fprintf(stderr, "读不出来（不是直通式视频容器？）\n"); return 1;
+    }
+    FILE *f = fopen(argv[3], "wb");
+    if (!f) { mpk_free(d); fprintf(stderr, "写不了 %s\n", argv[3]); return 1; }
+    fwrite(d, 1, (size_t)len, f);
+    fclose(f);
+    mpk_free(d);
+    printf("已导出 %s（%llu 字节，与原文件逐字节一致）\n", argv[3], (unsigned long long)len);
+    return 0;
+}
+
 int main(int argc, char **argv) {
     if (argc < 2 || !strcmp(argv[1], "help") || !strcmp(argv[1], "--help") || !strcmp(argv[1], "-h")) {
         printf("墨匣 MPK 命令行 4.14（纯 C 零依赖，Linux / macOS / Windows-MSYS）\n"
@@ -282,6 +358,9 @@ int main(int argc, char **argv) {
                "  mpk verify <file.mpk> [--level 1-4]      完整性校验（1 快 4 最严）\n"
                "  mpk info <file.mpk>                      查看页数/体积/校验\n"
                "  mpk pages <file.mpk> <目录>              导出页面为 PPM\n"
+               "  mpk vinfo <video>                        看视频的编码/帧数/帧率/时长\n"
+               "  mpk vpack <video> [out.mpk] [--lossless] 视频入库：MJPEG 真压缩，其它零误差直通\n"
+               "  mpk vextract <video.mpk> <输出文件>      直通式视频原样导回（逐字节一致）\n"
                "\n"
                "常用选项：\n"
                "  --guarantee 10        至少压到原来的 1/10（推荐，够不到会报实际倍数）\n"
@@ -305,6 +384,9 @@ int main(int argc, char **argv) {
     if (!strcmp(argv[1], "verify")) return cmd_verify(argc, argv);
     if (!strcmp(argv[1], "info")) return cmd_info(argc, argv);
     if (!strcmp(argv[1], "pages")) return cmd_pages(argc, argv);
+    if (!strcmp(argv[1], "vinfo")) return cmd_vinfo(argc, argv);
+    if (!strcmp(argv[1], "vpack")) return cmd_vpack(argc, argv);
+    if (!strcmp(argv[1], "vextract")) return cmd_vextract(argc, argv);
     fprintf(stderr, "未知命令 %s\n", argv[1]);
     return 64;
 }

@@ -18,6 +18,7 @@
 
 #include "mpk_core.h"
 #include "mpk_pack.h"
+#include "mpk_media.h"
 #include "mpk_pdf.h"
 #include "mpk_jpeg.h"
 #include "aster.h"
@@ -346,7 +347,8 @@ static int walk_collect(const char *dir, const char *outdir, char ***list, int *
             snprintf(sub, sizeof sub, "%s/%s", outdir, e->d_name);
             mkdirs(sub);
             walk_collect(full, sub, list, n, cap);
-        } else if (S_ISREG(sb.st_mode) && (ext_is(e->d_name, "pdf"))) {
+        } else if (S_ISREG(sb.st_mode) && (ext_is(e->d_name, "pdf") || ext_is(e->d_name, "avi") ||
+                   ext_is(e->d_name, "mov") || ext_is(e->d_name, "mp4") || ext_is(e->d_name, "m4v"))) {
             if (*n == *cap) { *cap = *cap ? *cap * 2 : 64; *list = realloc(*list, sizeof(char *) * (*cap)); }
             (*list)[(*n)++] = strdup(full);
         }
@@ -423,7 +425,18 @@ static void *worker(void *ud) {
         memset(&st, 0, sizeof st);
         double t0 = (double)clock() / CLOCKS_PER_SEC;
         int rc;
-        if (c->mode == 0) rc = mpk_pack_pdf_guaranteed(list[i], out, (int)(c->ratio < 2 ? 10 : c->ratio), c->gray, 1, 1, &st, rep, sizeof rep, pack_progress, NULL);
+        const char *nm = strrchr(list[i], '/');
+        nm = nm ? nm + 1 : list[i];
+        int is_video = ext_is(nm, "avi") || ext_is(nm, "mov") || ext_is(nm, "mp4") || ext_is(nm, "m4v");
+        if (is_video) {
+            mpk_preset vpr; mpk_preset_extreme2(&vpr);
+            if (c->mode == 3) { vpr.max_dim = c->dim; vpr.quality = c->quality; }
+            else if (c->mode == 4) { mpk_preset_maxq(&vpr); }
+            vpr.gray = c->gray;
+            vpr.subsample = c->chroma ? 0 : 1;
+            rc = mpk_vpack(list[i], out, &vpr, c->mode == 5, &st, rep, sizeof rep, pack_progress, NULL);
+        }
+        else if (c->mode == 0) rc = mpk_pack_pdf_guaranteed(list[i], out, (int)(c->ratio < 2 ? 10 : c->ratio), c->gray, 1, 1, &st, rep, sizeof rep, pack_progress, NULL);
         else if (c->mode == 1) rc = mpk_pack_pdf_target(list[i], out, (uint64_t)(c->target_mb * 1048576.0), c->gray, 1, 1, &st, rep, sizeof rep, pack_progress, NULL);
         else if (c->mode == 2) rc = mpk_pack_pdf_guaranteed(list[i], out, (int)(100.0 / (c->pct < 1 ? 10 : c->pct)), c->gray, 1, 1, &st, rep, sizeof rep, pack_progress, NULL);
         else if (c->mode == 4) {
@@ -444,6 +457,7 @@ static void *worker(void *ud) {
         r.sec = (double)clock() / CLOCKS_PER_SEC - t0;
         if (rc == 0) {
             r.ok = 1;
+            if (rep[0]) snprintf(r.note, sizeof r.note, "%s", rep);
             struct stat osb;
             r.out = stat(out, &osb) == 0 ? (long long)osb.st_size : (long long)st.out_bytes;
         } else if (rc == -10) {

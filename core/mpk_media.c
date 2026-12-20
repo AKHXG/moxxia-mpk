@@ -1,0 +1,466 @@
+/* MPK 视频支持：AVI / MOV(MP4) 探测；MJPEG 逐帧重压缩；其它格式零误差直通 */
+#include "mpk_media.h"
+#include "mpk_pdf.h"
+#include "mpk_jpeg.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <math.h>
+#include <sys/stat.h>
+#include <pthread.h>
+
+static uint32_t rd32(const uint8_t *p) { return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24); }
+static uint32_t rb32(const uint8_t *p) { return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | (uint32_t)p[3]; }
+static uint64_t rb64(const uint8_t *p) { return ((uint64_t)rb32(p) << 32) | rb32(p + 4); }
+static uint16_t rb16(const uint8_t *p) { return (uint16_t)(((uint16_t)p[0] << 8) | p[1]); }
+
+/* ---------------- 整文件读入（视频通常几百 MB 内，读不通就走流式失败） ---------------- */
+static uint8_t *slurp(const char *path, size_t *len) {
+    FILE *f = fopen(path, "rb");
+    if (!f) return NULL;
+    if (fseek(f, 0, SEEK_END)) { fclose(f); return NULL; }
+    long n = ftell(f);
+    if (n <= 0) { fclose(f); return NULL; }
+    rewind(f);
+    uint8_t *b = (uint8_t *)malloc((size_t)n);
+    if (!b) { fclose(f); return NULL; }
+    if (fread(b, 1, (size_t)n, f) != (size_t)n) { free(b); fclose(f); return NULL; }
+    fclose(f);
+    *len = (size_t)n;
+    return b;
+}
+
+/* ---------------- AVI ---------------- */
+typedef struct { uint64_t off; uint32_t len; } fr_t;
+
+typedef struct {
+    fr_t    *fr;
+    uint32_t n, cap;
+    int      w, h;
+    uint32_t codec;      /* biCompression */
+    uint32_t fps_num;    /* 微秒每帧换算 */
+    uint32_t micros;
+    uint32_t total;
+} avi_t;
+
+static int avi_add(avi_t *a, uint64_t off, uint32_t len) {
+    if (a->n == a->cap) {
+        uint32_t nc = a->cap ? a->cap * 2 : 256;
+        fr_t *nf = (fr_t *)realloc(a->fr, nc * sizeof(fr_t));
+        if (!nf) return -1;
+        a->fr = nf; a->cap = nc;
+    }
+    a->fr[a->n].off = off; a->fr[a->n].len = len; a->n++;
+    return 0;
+}
+
+/* 在 movi 列表里顺序取 '##dc' / '##db' 帧 */
+static void avi_walk_movi(avi_t *a, const uint8_t *b, size_t len, size_t pos, size_t end) {
+    while (pos + 8 <= end) {
+        uint32_t sz = rd32(b + pos + 4);
+        const uint8_t *id = b + pos;
+        if (!memcmp(id, "LIST", 4)) {
+            if (pos + 12 > end) break;
+            avi_walk_movi(a, b, len, pos + 12, pos + 8 + sz <= end ? pos + 8 + sz : end);
+            pos += 8 + sz + (sz & 1);
+            continue;
+        }
+        if (id[2] == 'd' && (id[3] == 'c' || id[3] == 'b') && pos + 8 + sz <= len) {
+            avi_add(a, pos + 8, sz);
+        }
+        pos += 8 + sz + (sz & 1);
+    }
+}
+
+static int avi_parse(const uint8_t *b, size_t len, avi_t *a, char *err, size_t cap) {
+    memset(a, 0, sizeof *a);
+    if (len < 12 || memcmp(b, "RIFF", 4) || memcmp(b + 8, "AVI ", 4)) {
+        snprintf(err, cap, "不是 AVI"); return -1;
+    }
+    size_t pos = 12;
+    while (pos + 8 <= len) {
+        uint32_t sz = rd32(b + pos + 4);
+        if (!memcmp(b + pos, "LIST", 4) && pos + 12 <= len) {
+            const uint8_t *t = b + pos + 8;
+            if (!memcmp(t, "hdrl", 4)) {
+                size_t q = pos + 12, e = pos + 8 + sz;
+                if (e > len) e = len;
+                while (q + 8 <= e) {
+                    uint32_t cs = rd32(b + q + 4);
+                    if (!memcmp(b + q, "avih", 4) && q + 8 + 40 <= e) {
+                        const uint8_t *p = b + q + 8;
+                        a->micros = rd32(p);
+                        a->total = rd32(p + 16);
+                        a->w = (int)rd32(p + 32);
+                        a->h = (int)rd32(p + 36);
+                    } else if (!memcmp(b + q, "LIST", 4) && q + 12 <= e && !memcmp(b + q + 8, "strl", 4)) {
+                        size_t r = q + 12, re = q + 8 + cs;
+                        if (re > e) re = e;
+                        while (r + 8 <= re) {
+                            uint32_t rs = rd32(b + r + 4);
+                            if (!memcmp(b + r, "strh", 4) && r + 8 + 8 <= re) {
+                                const uint8_t *p = b + r + 8;
+                                if (!memcmp(p, "vids", 4)) {
+                                    /* fccHandler 在 +4，但很多文件这里是 0，真正的编码在 strf */
+                                }
+                            } else if (!memcmp(b + r, "strf", 4) && r + 8 + 20 <= re) {
+                                const uint8_t *p = b + r + 8;
+                                int bw = (int)rd32(p + 4), bh = (int)rd32(p + 8);
+                                uint32_t comp = rd32(p + 16);
+                                if (!a->codec && bw > 0 && bh > 0) {
+                                    a->codec = comp;
+                                    if (!a->w) { a->w = bw; a->h = bh; }
+                                }
+                            }
+                            r += 8 + rs + (rs & 1);
+                        }
+                    }
+                    q += 8 + cs + (cs & 1);
+                }
+            } else if (!memcmp(t, "movi", 4)) {
+                size_t e = pos + 8 + sz;
+                if (e > len) e = len;
+                avi_walk_movi(a, b, len, pos + 12, e);
+            }
+        }
+        pos += 8 + sz + (sz & 1);
+    }
+    if (!a->n) { snprintf(err, cap, "AVI 里没有视频帧"); return -1; }
+    if (!a->w || !a->h) {
+        /* 退化：从第一帧 JPEG 头里取尺寸 */
+        if (a->fr[0].len > 4 && a->fr[0].off + 4 < len && b[a->fr[0].off] == 0xFF) {
+            mpk_img im; memset(&im, 0, sizeof im);
+            if (mpk_jpeg_decode(b + a->fr[0].off, a->fr[0].len, &im) == 0) {
+                a->w = im.w; a->h = im.h; mpk_img_free(&im);
+            }
+        }
+    }
+    return 0;
+}
+
+/* ---------------- MOV / MP4 ---------------- */
+typedef struct {
+    const uint8_t *b;
+    size_t len;
+    /* 结果 */
+    int      is_mov;
+    char     vcodec[8], acodec[8];
+    int      w, h;
+    uint32_t timescale;
+    uint64_t duration;        /* 以 timescale 为单位 */
+    uint32_t nsamples;
+    /* MJPEG 帧表 */
+    fr_t    *fr;
+    uint32_t nfr, capfr;
+    int      mjpeg;
+} mp4_t;
+
+static const uint8_t *box_find(const uint8_t *b, size_t len, const char *type) {
+    size_t pos = 0;
+    while (pos + 8 <= len) {
+        uint64_t sz = rb32(b + pos);
+        const uint8_t *t = b + pos + 4;
+        size_t hdr = 8;
+        if (sz == 1 && pos + 16 <= len) { sz = rb64(b + pos + 8); hdr = 16; }
+        else if (sz == 0) sz = len - pos;
+        if (sz < hdr) break;
+        if (!memcmp(t, type, 4)) return b + pos;
+        pos += (size_t)sz;
+    }
+    return NULL;
+}
+
+static int mp4_add(mp4_t *m, uint64_t off, uint32_t len) {
+    if (m->nfr == m->capfr) {
+        uint32_t nc = m->capfr ? m->capfr * 2 : 256;
+        fr_t *nf = (fr_t *)realloc(m->fr, nc * sizeof(fr_t));
+        if (!nf) return -1;
+        m->fr = nf; m->capfr = nc;
+    }
+    m->fr[m->nfr].off = off; m->fr[m->nfr].len = len; m->nfr++;
+    return 0;
+}
+
+/* 从 stbl 里按 stsc/stco/stsz 展开样本偏移 */
+static int mp4_samples(mp4_t *m, const uint8_t *stbl, size_t stbl_len, uint32_t want_mjpeg) {
+    const uint8_t *stsz = box_find(stbl, stbl_len, "stsz");
+    const uint8_t *stsc = box_find(stbl, stbl_len, "stsc");
+    const uint8_t *stco = box_find(stbl, stbl_len, "stco");
+    const uint8_t *co64 = box_find(stbl, stbl_len, "co64");
+    if (!stsz || !stsc || (!stco && !co64)) return -1;
+    const uint8_t *p = stsz + 8;
+    uint32_t fixed_sz = rb32(p + 4);
+    uint32_t count = rb32(p + 8);
+    m->nsamples = count;
+    if (!want_mjpeg) return 0;
+    const uint8_t *s = stsc + 8;
+    uint32_t nent = rb32(s + 4);
+    if (nent > 4096) return -1;
+    const uint8_t *c = (stco ? stco : co64) + 8;
+    uint32_t nchunk = rb32(c + 4);
+    if (nchunk > 2000000u) return -1;
+    uint32_t si = 0;
+    for (uint32_t ei = 0; ei < nent && si < count; ei++) {
+        const uint8_t *e = s + 8 + (size_t)ei * 12;
+        uint32_t first = rb32(e), per = rb32(e + 4);
+        uint32_t next_first = (ei + 1 < nent) ? rb32(s + 8 + (size_t)(ei + 1) * 12) : nchunk + 1;
+        if (!per) return -1;
+        for (uint32_t ch = first; ch < next_first && ch <= nchunk && si < count; ch++) {
+            uint64_t off = rb32(c + 8 + (size_t)(ch - 1) * (stco ? 4 : 8));
+            if (co64) off = rb64(c + 8 + (size_t)(ch - 1) * 8);
+            for (uint32_t k = 0; k < per && si < count; k++) {
+                uint32_t sl = fixed_sz ? fixed_sz : rb32(p + 12 + (size_t)si * 4);
+                if (off + sl > m->len) return -1;
+                if (mp4_add(m, off, sl)) return -1;
+                off += sl; si++;
+            }
+        }
+    }
+    return si == count ? 0 : -1;
+}
+
+static int mp4_parse(const uint8_t *b, size_t len, mp4_t *m, char *err, size_t cap) {
+    memset(m, 0, sizeof *m);
+    m->b = b; m->len = len;
+    const uint8_t *moov = box_find(b, len, "moov");
+    if (!moov) { snprintf(err, cap, "没有 moov（不是 MP4/MOV）"); return -1; }
+    uint64_t moov_sz = rb32(moov);
+    if (moov_sz < 8 || moov_sz > len) moov_sz = len - (size_t)(moov - b);
+    const uint8_t *mp = moov + 8;
+    size_t mlen = (size_t)moov_sz - 8;
+    const uint8_t *mvhd = box_find(mp, mlen, "mvhd");
+    if (mvhd) {
+        const uint8_t *p = mvhd + 8;
+        int ver = p[0];
+        if (ver == 1) { m->timescale = rb32(p + 20); m->duration = rb64(p + 24); }
+        else { m->timescale = rb32(p + 12); m->duration = rb32(p + 16); }
+    }
+    /* 遍历 trak */
+    size_t pos = 0;
+    int have_v = 0;
+    while (pos + 8 <= mlen) {
+        uint64_t sz = rb32(mp + pos);
+        if (sz < 8 || pos + sz > mlen) break;
+        if (!memcmp(mp + pos + 4, "trak", 4)) {
+            const uint8_t *tp = mp + pos + 8;
+            size_t tl = (size_t)sz - 8;
+            const uint8_t *mdia = box_find(tp, tl, "mdia");
+            if (mdia) {
+                uint64_t msz = rb32(mdia);
+                const uint8_t *dp = mdia + 8;
+                size_t dl = (size_t)(msz >= 8 ? msz - 8 : 0);
+                const uint8_t *hdlr = box_find(dp, dl, "hdlr");
+                const uint8_t *minf = box_find(dp, dl, "minf");
+                char htype[5] = {0};
+                if (hdlr && hdlr + 16 <= b + len) memcpy(htype, hdlr + 16, 4);
+                const uint8_t *stbl = NULL; size_t sl = 0;
+                if (minf) {
+                    uint64_t nsz = rb32(minf);
+                    const uint8_t *np = minf + 8;
+                    size_t nl = (size_t)(nsz >= 8 ? nsz - 8 : 0);
+                    stbl = box_find(np, nl, "stbl");
+                    if (stbl) sl = (size_t)rb32(stbl) - 8;
+                }
+                if (stbl && sl > 0 && !memcmp(htype, "vide", 4) && !have_v) {
+                    const uint8_t *stsd = box_find(stbl + 8, sl, "stsd");
+                    char four[5] = {0};
+                    int w = 0, h = 0;
+                    if (stsd) {
+                        const uint8_t *e = stsd + 8 + 8;   /* version/flags + entry count */
+                        memcpy(four, e + 4, 4);
+                        /* VisualSampleEntry: 宽高在 entry 起点 + 32/+34 */
+                        w = rb16(e + 32); h = rb16(e + 34);
+                    }
+                    memcpy(m->vcodec, four, 4);
+                    m->w = w; m->h = h;
+                    have_v = 1;
+                    uint32_t is_mj = (!memcmp(four, "jpeg", 4) || !memcmp(four, "mjpg", 4) || !memcmp(four, "MJPG", 4));
+                    m->mjpeg = is_mj;
+                    if (mp4_samples(m, stbl + 8, sl, is_mj)) m->mjpeg = 0;
+                } else if (stbl && sl > 0 && !memcmp(htype, "soun", 4) && !m->acodec[0]) {
+                    const uint8_t *stsd = box_find(stbl + 8, sl, "stsd");
+                    if (stsd) {
+                        const uint8_t *e = stsd + 8 + 8;
+                        memcpy(m->acodec, e + 4, 4);
+                    }
+                }
+            }
+        }
+        pos += (size_t)sz;
+    }
+    if (!have_v) { snprintf(err, cap, "没有视频轨"); return -1; }
+    return 0;
+}
+
+/* ---------------- 对外：探测 ---------------- */
+int mpk_video_probe(const char *path, mpk_video_info *vi, char *err, size_t cap) {
+    if (err && cap) err[0] = 0;
+    memset(vi, 0, sizeof *vi);
+    size_t len = 0;
+    uint8_t *b = slurp(path, &len);
+    if (!b) { snprintf(err, cap, "打不开文件"); return -11; }
+    vi->file_bytes = len;
+    int rc = -1;
+    if (len >= 12 && !memcmp(b, "RIFF", 4) && !memcmp(b + 8, "AVI ", 4)) {
+        avi_t a;
+        if (avi_parse(b, len, &a, err, cap) == 0) {
+            strcpy(vi->kind, "AVI");
+            vi->w = a.w; vi->h = a.h;
+            vi->frames = a.n;
+            vi->fps = a.micros ? 1e6 / (double)a.micros : 25.0;
+            vi->duration = vi->fps > 0 ? a.n / vi->fps : 0;
+            vi->mjpeg = (a.codec == 0x47504A4Du || a.codec == 0x67706A6Du || a.codec == 0);  /* 'MJPG'/'mjpg'/未标 */
+            snprintf(vi->vcodec, sizeof vi->vcodec, "%c%c%c%c",
+                     (char)(a.codec & 0xFF), (char)((a.codec >> 8) & 0xFF),
+                     (char)((a.codec >> 16) & 0xFF), (char)((a.codec >> 24) & 0xFF));
+            if (!a.codec) strcpy(vi->vcodec, "MJPG");
+            rc = 0;
+            free(a.fr);
+        }
+    } else if (len >= 12 && (!memcmp(b + 4, "ftyp", 4) || !memcmp(b + 4, "moov", 4))) {
+        mp4_t m;
+        if (mp4_parse(b, len, &m, err, cap) == 0) {
+            strcpy(vi->kind, "MP4");
+            snprintf(vi->vcodec, sizeof vi->vcodec, "%.4s", m.vcodec);
+            if (m.acodec[0]) snprintf(vi->acodec, sizeof vi->acodec, "%.4s", m.acodec);
+            vi->w = m.w; vi->h = m.h;
+            vi->frames = m.mjpeg ? m.nfr : m.nsamples;
+            vi->duration = m.timescale ? (double)m.duration / m.timescale : 0;
+            vi->fps = (vi->duration > 0 && vi->frames) ? vi->frames / vi->duration : 0;
+            vi->mjpeg = m.mjpeg;
+            rc = 0;
+            free(m.fr);
+        }
+    } else {
+        snprintf(err, cap, "只认 AVI / MP4(MOV)");
+    }
+    free(b);
+    return rc;
+}
+
+/* ---------------- 打包 ---------------- */
+typedef struct { mpk_progress_fn cb; void *ud; int cur, total; } vprog;
+
+static int v_tick(vprog *p) {
+    p->cur++;
+    if (p->cb && p->cb(p->cur, p->total, p->ud)) return 1;
+    return 0;
+}
+
+/* 零误差直通：整个文件当作一个块塞进容器（原样，能原样导出） */
+static int pack_whole(const char *path, const char *out, const mpk_video_info *vi,
+                      mpk_stats *st, char *rep, size_t cap, mpk_progress_fn cb, void *ud) {
+    size_t len = 0;
+    uint8_t *b = slurp(path, &len);
+    if (!b) { snprintf(rep, cap, "打不开文件"); return -11; }
+    const char *name = strrchr(path, '/');
+    name = name ? name + 1 : path;
+    mpk_writer *w = NULL;
+    uint32_t flags = MPK_FLAG_PAGE_SHA | MPK_FLAG_VIDEO;
+    if (mpk_writer_begin(&w, out, name, len, flags, 1)) { free(b); return -12; }
+    mpk_writer_set_fps_milli(w, (uint32_t)(vi->fps * 1000.0 + 0.5));
+    mpk_entry e; memset(&e, 0, sizeof e);
+    e.page_id = 0;
+    e.width = (uint32_t)vi->w; e.height = (uint32_t)vi->h;
+    e.codec = MPK_CODEC_RAW; e.cs = MPK_CS_RGB;
+    e.data = b; e.len = len;
+    int rc = mpk_writer_put(w, &e);
+    if (!rc) rc = mpk_writer_end(w, st);
+    else mpk_writer_abort(w);
+    free(b);
+    if (rc) { snprintf(rep, cap, "写容器失败"); return -12; }
+    if (cb) cb(1, 1, ud);
+    snprintf(rep, cap, "无损直通（%s，%.0f fps）", vi->mjpeg ? "MJPEG" : vi->vcodec, vi->fps);
+    return 0;
+}
+
+/* MJPEG：逐帧重压缩（AVI / MOV 都可） */
+static int pack_mjpeg(const char *path, const char *out, const mpk_video_info *vi,
+                      const mpk_preset *pr, mpk_stats *st, char *rep, size_t cap,
+                      mpk_progress_fn cb, void *ud) {
+    size_t len = 0;
+    uint8_t *b = slurp(path, &len);
+    if (!b) { snprintf(rep, cap, "打不开文件"); return -11; }
+    fr_t *fr = NULL; uint32_t nfr = 0;
+    int ok = 0;
+    if (!strcmp(vi->kind, "AVI")) {
+        avi_t a;
+        if (avi_parse(b, len, &a, rep, cap) == 0) { fr = a.fr; nfr = a.n; ok = 1; }
+    } else {
+        mp4_t m;
+        if (mp4_parse(b, len, &m, rep, cap) == 0 && m.mjpeg) { fr = m.fr; nfr = m.nfr; ok = 1; }
+    }
+    if (!ok || !nfr) { free(b); snprintf(rep, cap, "取不到帧"); return -10; }
+
+    const char *name = strrchr(path, '/');
+    name = name ? name + 1 : path;
+    mpk_writer *w = NULL;
+    uint32_t flags = MPK_FLAG_PAGE_SHA | MPK_FLAG_VIDEO;
+    if (mpk_writer_begin(&w, out, name, len, flags, nfr)) { free(b); free(fr); return -12; }
+    mpk_writer_set_fps_milli(w, (uint32_t)(vi->fps * 1000.0 + 0.5));
+    uint32_t gray_cnt = 0;
+    for (uint32_t i = 0; i < nfr; i++) {
+        mpk_img im; memset(&im, 0, sizeof im);
+        if (mpk_jpeg_decode(b + fr[i].off, fr[i].len, &im)) {
+            snprintf(rep, cap, "第 %u 帧 JPEG 解不开", i + 1);
+            mpk_writer_abort(w); free(b); free(fr); return -10;
+        }
+        mpk_img fit; memset(&fit, 0, sizeof fit);
+        if (im.w <= pr->max_dim && im.h <= pr->max_dim) { fit = im; memset(&im, 0, sizeof im); }
+        else if (mpk_img_fit(&im, pr->max_dim, &fit)) { mpk_img_free(&im); mpk_writer_abort(w); free(b); free(fr); return -3; }
+        mpk_img_free(&im);
+        int use_gray = pr->gray == 1;
+        if (pr->gray == 2) {
+            long step = (long)fit.w * fit.h / 3000; if (step < 1) step = 1;
+            long acc = 0, n = 0;
+            for (long k = 0; k < (long)fit.w * fit.h; k += step) {
+                const uint8_t *p = fit.pix + (size_t)k * 3;
+                int mx = p[0], mn = p[0];
+                for (int c = 1; c < 3; c++) { if (p[c] > mx) mx = p[c]; if (p[c] < mn) mn = p[c]; }
+                acc += mx - mn; n++;
+            }
+            if (n && (double)acc / n < 6.0) use_gray = 1;
+        }
+        if (use_gray) {
+            for (long k = 0; k < (long)fit.w * fit.h; k++) {
+                uint8_t *p = fit.pix + (size_t)k * 3;
+                int y = (p[0] * 77 + p[1] * 150 + p[2] * 29) >> 8;
+                p[0] = p[1] = p[2] = (uint8_t)y;
+            }
+            gray_cnt++;
+        }
+        uint8_t *jpg = NULL; size_t jlen = 0;
+        if (mpk_jpeg_encode(fit.pix, fit.w, fit.h, pr->quality, pr->subsample, use_gray, &jpg, &jlen)) {
+            mpk_img_free(&fit); mpk_writer_abort(w); free(b); free(fr);
+            snprintf(rep, cap, "第 %u 帧编码失败", i + 1);
+            return -10;
+        }
+        mpk_entry e; memset(&e, 0, sizeof e);
+        e.page_id = i;
+        e.width = (uint32_t)fit.w; e.height = (uint32_t)fit.h;
+        e.codec = MPK_CODEC_JPEG; e.cs = use_gray ? MPK_CS_GRAY : MPK_CS_RGB;
+        e.data = jpg; e.len = jlen;
+        int prc = mpk_writer_put(w, &e);
+        mpk_img_free(&fit);
+        free(jpg);
+        if (prc) { mpk_writer_abort(w); free(b); free(fr); snprintf(rep, cap, "写第 %u 帧失败", i + 1); return -12; }
+        if (v_tick(&(vprog){cb, ud, (int)i, (int)nfr})) {
+            mpk_writer_abort(w); free(b); free(fr); snprintf(rep, cap, "已取消"); return -10;
+        }
+    }
+    int rc = mpk_writer_end(w, st);
+    free(b); free(fr);
+    if (rc) { snprintf(rep, cap, "收尾失败"); return -12; }
+    snprintf(rep, cap, "MJPEG 重编码（%u 帧，%.0f fps，灰度 %u 帧）", nfr, vi->fps, gray_cnt);
+    return 0;
+}
+
+int mpk_vpack(const char *path, const char *out, const mpk_preset *pr, int lossless,
+              mpk_stats *st, char *rep, size_t cap, mpk_progress_fn cb, void *ud) {
+    mpk_video_info vi;
+    char err[128] = {0};
+    int rc = mpk_video_probe(path, &vi, err, sizeof err);
+    if (rc) { snprintf(rep, cap, "%s", err[0] ? err : "探测失败"); return rc; }
+    if (lossless || !vi.mjpeg) return pack_whole(path, out, &vi, st, rep, cap, cb, ud);
+    return pack_mjpeg(path, out, &vi, pr, st, rep, cap, cb, ud);
+}
