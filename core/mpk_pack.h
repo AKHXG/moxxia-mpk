@@ -37,6 +37,9 @@ int mpk_pack_pdf(const char *pdf_path, const char *out_path, const mpk_preset *p
 void mpk_set_threads(int n);
 int  mpk_get_threads(void);
 
+/* 抽样预估整本体积（字节）；<0 为错误码（-11 打不开 / -10 需栅格化） */
+double mpk_estimate_pdf(const char *pdf_path, const mpk_preset *pr, int *pages_out, double *dup_out);
+
 int mpk_pack_pdf_guaranteed(const char *pdf_path, const char *out_path, int ratio, int gray_mode,
                             int dedup, int sha, mpk_stats *st, char *rep, size_t cap,
                             mpk_progress_fn cb, void *ud);

@@ -180,6 +180,9 @@ the core string (`MPK 4.0 engine / container 1.1 / pure C / zero deps`).
   folder: file, subfolder, pages, original/output size, ratio, time, integrity, notes — easy to audit
   thousands of files. The summary dialog's "Copy details" pastes straight into chat.
 
+- **CBZ / ZIP input.** Images inside are taken in natural name order (1,2,10 rather than 1,10,2),
+  skipping `__MACOSX/` and dotfiles, then packed exactly like PDF pages; the page range also applies.
+
 ## 10. License
 
 MIT — see [LICENSE](LICENSE).

@@ -356,6 +356,24 @@ static double sample_avg_bytes(mpk_pdf *d, int n, const mpk_preset *pr, double *
     return got ? sum / got : -1;
 }
 
+/* 预估：抽样 8 页按当前档位真压一遍，外推整本体积。返回预计字节数；<0 为错误码 */
+double mpk_estimate_pdf(const char *pdf_path, const mpk_preset *pr, int *pages_out, double *dup_out) {
+    mpk_pdf *d = NULL;
+    if (mpk_pdf_open(&d, pdf_path)) return -11;
+    mpk_pdf_set_maxdim(d, pr->max_dim);
+    int n = mpk_pdf_page_count(d);
+    if (n <= 0) { mpk_pdf_close(d); return -10; }
+    double dup = 1.0;
+    double avg = sample_avg_bytes(d, n, pr, &dup);
+    mpk_pdf_close(d);
+    if (avg < 0) return -10;
+    if (pages_out) *pages_out = n;
+    if (dup_out) *dup_out = dup;
+    double eff = (double)n * dup;
+    if (eff < 1) eff = (double)n;
+    return avg * eff;
+}
+
 static const int MPK_LADDER[][2] = {
     {2000, 82}, {1700, 76}, {1500, 70}, {1350, 66}, {1200, 60},
     {1080, 54}, { 990, 50}, { 930, 46}, { 880, 43}, { 840, 41},
