@@ -429,10 +429,9 @@ static void *worker(void *ud) {
         nm = nm ? nm + 1 : list[i];
         int is_video = ext_is(nm, "avi") || ext_is(nm, "mov") || ext_is(nm, "mp4") || ext_is(nm, "m4v");
         if (is_video) {
-            mpk_preset vpr; mpk_preset_extreme2(&vpr);
-            if (c->mode == 3) { vpr.max_dim = c->dim; vpr.quality = c->quality; }
-            else if (c->mode == 4) { mpk_preset_maxq(&vpr); }
-            vpr.gray = c->gray;
+            /* 视频不降画质：原分辨率 + 38dB 守卫；只有「无损」才走零误差直通 */
+            mpk_preset vpr; mpk_preset_vmaxq(&vpr);
+            vpr.gray = 0;                     /* 视频绝不自动转灰度 */
             vpr.subsample = c->chroma ? 0 : 1;
             rc = mpk_vpack(list[i], out, &vpr, c->mode == 5, &st, rep, sizeof rep, pack_progress, NULL);
         }

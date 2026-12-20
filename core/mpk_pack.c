@@ -21,6 +21,7 @@ void mpk_preset_ultra(mpk_preset *p)    { p->max_dim = 1080; p->quality = 56; p-
 void mpk_preset_economy(mpk_preset *p)  { p->max_dim = 960;  p->quality = 48; p->subsample = 1; p->gray = 2; p->dedup = 1; p->sha = 1; p->lossless = 0; p->min_psnr = 0; p->passthrough_fallback = 1; }
 void mpk_preset_extreme2(mpk_preset *p) { p->max_dim = 880;  p->quality = 40; p->subsample = g_sub; p->gray = 2; p->dedup = 1; p->sha = 1; p->lossless = 0; p->min_psnr = 0; p->passthrough_fallback = 1; }
 void mpk_preset_maxq(mpk_preset *p)     { p->max_dim = 99999; p->quality = 92; p->subsample = 0; p->gray = 2; p->dedup = 1; p->sha = 1; p->lossless = 0; p->min_psnr = 38; p->passthrough_fallback = 0; }
+void mpk_preset_vmaxq(mpk_preset *p)    { p->max_dim = 99999; p->quality = 88; p->subsample = 1; p->gray = 0; p->dedup = 1; p->sha = 1; p->lossless = 0; p->min_psnr = 38; p->passthrough_fallback = 0; }
 void mpk_preset_lossless(mpk_preset *p) { p->max_dim = 0; p->quality = 95; p->subsample = 0; p->gray = 0; p->dedup = 1; p->sha = 1; p->lossless = 1; p->min_psnr = 0; p->passthrough_fallback = 1; }
 void mpk_preset_bone(mpk_preset *p)     { p->max_dim = 760;  p->quality = 34; p->subsample = 1; p->gray = 2; p->dedup = 1; p->sha = 1; p->lossless = 0; p->min_psnr = 0; p->passthrough_fallback = 1; }
 

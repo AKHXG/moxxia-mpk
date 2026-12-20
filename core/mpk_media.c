@@ -375,9 +375,23 @@ static int pack_whole(const char *path, const char *out, const mpk_video_info *v
 }
 
 /* MJPEG：逐帧重压缩（AVI / MOV 都可） */
+/* 帧级 PSNR：重编码产物 vs 编码输入（RGB，全通道） */
+static double v_psnr(const uint8_t *jpg, size_t jlen, const mpk_img *ref) {
+    mpk_img d; memset(&d, 0, sizeof d);
+    if (mpk_jpeg_decode(jpg, jlen, &d)) return 0.0;
+    if (d.w != ref->w || d.h != ref->h) { mpk_img_free(&d); return 0.0; }
+    double se = 0; size_t n = (size_t)ref->w * ref->h * 3;
+    for (size_t k = 0; k < n; k++) { double e = (double)d.pix[k] - (double)ref->pix[k]; se += e * e; }
+    mpk_img_free(&d);
+    double mse = se / (double)n;
+    if (mse <= 0) return 99.0;
+    return 10.0 * log10(255.0 * 255.0 / mse);
+}
+
 static int pack_mjpeg(const char *path, const char *out, const mpk_video_info *vi,
                       const mpk_preset *pr, mpk_stats *st, char *rep, size_t cap,
                       mpk_progress_fn cb, void *ud) {
+    int g_fix = 0, g_fail = 0;
     size_t len = 0;
     uint8_t *b = slurp(path, &len);
     if (!b) { snprintf(rep, cap, "打不开文件"); return -11; }
@@ -430,10 +444,24 @@ static int pack_mjpeg(const char *path, const char *out, const mpk_video_info *v
             gray_cnt++;
         }
         uint8_t *jpg = NULL; size_t jlen = 0;
-        if (mpk_jpeg_encode(fit.pix, fit.w, fit.h, pr->quality, pr->subsample, use_gray, &jpg, &jlen)) {
+        int q = pr->quality;
+        if (mpk_jpeg_encode(fit.pix, fit.w, fit.h, q, pr->subsample, use_gray, &jpg, &jlen)) {
             mpk_img_free(&fit); mpk_writer_abort(w); free(b); free(fr);
             snprintf(rep, cap, "第 %u 帧编码失败", i + 1);
             return -10;
+        }
+        /* 画质守卫：解码回来对帧比 PSNR，不够就提质量重编（视频不降画质） */
+        if (pr->min_psnr > 0) {
+            double ps = v_psnr(jpg, jlen, &fit);
+            for (int k = 0; k < 2 && ps < pr->min_psnr; k++) {
+                int q2 = q + (k ? 16 : 8); if (q2 > 95) q2 = 95;
+                uint8_t *j2 = NULL; size_t l2 = 0;
+                if (mpk_jpeg_encode(fit.pix, fit.w, fit.h, q2, pr->subsample, use_gray, &j2, &l2)) break;
+                double ps2 = v_psnr(j2, l2, &fit);
+                if (ps2 > ps) { free(jpg); jpg = j2; jlen = l2; ps = ps2; q = q2; g_fix++; }
+                else { free(j2); break; }
+            }
+            if (ps < pr->min_psnr) g_fail++;
         }
         mpk_entry e; memset(&e, 0, sizeof e);
         e.page_id = i;
@@ -448,6 +476,8 @@ static int pack_mjpeg(const char *path, const char *out, const mpk_video_info *v
             mpk_writer_abort(w); free(b); free(fr); snprintf(rep, cap, "已取消"); return -10;
         }
     }
+    if (getenv("MPK_PACK_DBG") && (g_fix || g_fail))
+        fprintf(stderr, "[vguard] 提质量重编 %d 帧  仍不达标 %d 帧\n", g_fix, g_fail);
     int rc = mpk_writer_end(w, st);
     free(b); free(fr);
     if (rc) { snprintf(rep, cap, "收尾失败"); return -12; }

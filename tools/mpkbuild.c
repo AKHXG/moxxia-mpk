@@ -293,12 +293,19 @@ static int cmd_vinfo(int argc, char **argv) {
 }
 
 static int cmd_vpack(int argc, char **argv) {
-    if (argc < 3) { fprintf(stderr, "用法: mpk vpack <video> [输出.mpk] [--lossless] [--max-dim N] [--quality Q] [--chroma 420|444]\n"); return 64; }
+    if (argc < 3) { fprintf(stderr, "用法: mpk vpack <video> [输出.mpk] [--lossless] [--preset vmaxq|maxq|balanced] [--max-dim N] [--quality Q] [--chroma 420|444]\n"); return 64; }
     const char *in = argv[2], *out = NULL;
-    mpk_preset pr; mpk_preset_extreme2(&pr);
+    mpk_preset pr; mpk_preset_vmaxq(&pr);   /* 默认原画质（不降分辨率、不降画质） */
     int lossless = 0, quiet = 0;
     for (int i = 3; i < argc; i++) {
         if (!strcmp(argv[i], "--lossless")) lossless = 1;
+        else if (!strcmp(argv[i], "--preset") && i + 1 < argc) {
+            const char *pn = argv[++i];
+            if (!strcmp(pn, "vmaxq") || !strcmp(pn, "maxq")) mpk_preset_vmaxq(&pr);
+            else if (!strcmp(pn, "lossless")) lossless = 1;
+            else if (!strcmp(pn, "balanced")) mpk_preset_balanced(&pr);
+            else if (!strcmp(pn, "high")) mpk_preset_high(&pr);
+        }
         else if (!strcmp(argv[i], "--quiet")) quiet = 1;
         else if (!strcmp(argv[i], "--max-dim") && i + 1 < argc) pr.max_dim = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--quality") && i + 1 < argc) pr.quality = atoi(argv[++i]);

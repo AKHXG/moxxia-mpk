@@ -16,7 +16,8 @@ typedef struct {
     int passthrough_fallback; /* 1=重编码页在守卫下仍不达标时，允许改用原图直通兜底 */
 } mpk_preset;
 
-void mpk_preset_maxq(mpk_preset *p);      /* 原画：原分辨率 / q92 / 4:4:4 / 守卫 38dB（只提质量，不直通） */
+void mpk_preset_maxq(mpk_preset *p);
+void mpk_preset_vmaxq(mpk_preset *p);      /* 视频原画：原分辨率 / q88 / 4:2:0 / 守卫 38dB（只提质量，不直通；实测 40.4dB、体积 88%） */
 void mpk_preset_lossless(mpk_preset *p);  /* 无损：原图码流直通，零误差 */
 void mpk_preset_balanced(mpk_preset *p);   /* 均衡：1600px / q74 */
 void mpk_preset_high(mpk_preset *p);       /* 高清：2000px / q82 */
