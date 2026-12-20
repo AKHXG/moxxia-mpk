@@ -168,6 +168,11 @@ the core string (`MPK 4.0 engine / container 1.1 / pure C / zero deps`).
 - **Wrap-up.** Output naming (`name` / `name_date` / `name_size`), a batch summary after finishing
   (in → out, ratio, elapsed, seconds per file, copyable), and the temp cache is wiped when the batch ends.
 
+- **Page range.** Compress only pages `a-b` (`1-100` / `5-` / `-50`). That path rasterizes the
+  selected pages; the size target is computed from the whole original, so the result is only smaller.
+- **Clear list / auto-retry.** Clear everything or just finished items from the list footer; a failed
+  file is retried once in a fresh cache dir before being marked failed.
+
 ## 10. License
 
 MIT — see [LICENSE](LICENSE).
