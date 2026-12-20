@@ -35,4 +35,8 @@ int mpk_video_probe(const char *path, mpk_video_info *vi, char *err, size_t cap)
 int mpk_vpack(const char *path, const char *out, const mpk_preset *pr, int lossless,
               mpk_stats *st, char *rep, size_t cap, mpk_progress_fn cb, void *ud);
 
+/* 画质对比：容器帧 vs 原视频帧的逐帧 PSNR（只对 MJPEG 有意义）。返回 0 成功。 */
+int mpk_vcompare(const char *video, const char *mpk, double *avg, double *minp, uint32_t *n,
+                 char *err, size_t cap);
+
 #endif

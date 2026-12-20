@@ -356,6 +356,16 @@ static int cmd_vextract(int argc, char **argv) {
     return 0;
 }
 
+static int cmd_vcmp(int argc, char **argv) {
+    if (argc < 4) { fprintf(stderr, "用法: mpk vcmp <原视频> <容器.mpk>\n"); return 64; }
+    double avg = 0, mn = 0; uint32_t n = 0; char err[256] = {0};
+    int rc = mpk_vcompare(argv[2], argv[3], &avg, &mn, &n, err, sizeof err);
+    if (rc) { fprintf(stderr, "[失败] %s\n", err[0] ? err : "比对失败"); return 1; }
+    printf("比对 %u 帧：平均 %.2f dB，最低 %.2f dB\n", n, avg, mn);
+    if (err[0]) printf("（%s）\n", err);
+    return 0;
+}
+
 int main(int argc, char **argv) {
     if (argc < 2 || !strcmp(argv[1], "help") || !strcmp(argv[1], "--help") || !strcmp(argv[1], "-h")) {
         printf("墨匣 MPK 命令行 4.14（纯 C 零依赖，Linux / macOS / Windows-MSYS）\n"
@@ -368,6 +378,7 @@ int main(int argc, char **argv) {
                "  mpk vinfo <video>                        看视频的编码/帧数/帧率/时长\n"
                "  mpk vpack <video> [out.mpk] [--lossless] 视频入库：MJPEG 真压缩，其它零误差直通\n"
                "  mpk vextract <video.mpk> <输出文件>      直通式视频原样导回（逐字节一致）\n"
+               "  mpk vcmp <原视频> <video.mpk>            逐帧比 PSNR，看画质到底动了多少\n"
                "\n"
                "常用选项：\n"
                "  --guarantee 10        至少压到原来的 1/10（推荐，够不到会报实际倍数）\n"
@@ -394,6 +405,7 @@ int main(int argc, char **argv) {
     if (!strcmp(argv[1], "vinfo")) return cmd_vinfo(argc, argv);
     if (!strcmp(argv[1], "vpack")) return cmd_vpack(argc, argv);
     if (!strcmp(argv[1], "vextract")) return cmd_vextract(argc, argv);
+    if (!strcmp(argv[1], "vcmp")) return cmd_vcmp(argc, argv);
     fprintf(stderr, "未知命令 %s\n", argv[1]);
     return 64;
 }

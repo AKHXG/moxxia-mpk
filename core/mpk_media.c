@@ -635,6 +635,78 @@ static int pack_mjpeg(const char *path, const char *out, const mpk_video_info *v
     return 0;
 }
 
+/* 画质对比：容器里的每一帧 vs 原视频对应帧，算逐帧 PSNR。用来验证「画质到底动了多少」。 */
+int mpk_vcompare(const char *video, const char *mpk, double *avg, double *minp, uint32_t *n,
+                 char *err, size_t cap) {
+    if (avg) *avg = 0; if (minp) *minp = 0; if (n) *n = 0;
+    mpk_video_info vi;
+    char e2[128] = {0};
+    int rc = mpk_video_probe(video, &vi, e2, sizeof e2);
+    if (rc) { snprintf(err, cap, "%s", e2[0] ? e2 : "原视频探测失败"); return rc; }
+    if (!vi.mjpeg) { snprintf(err, cap, "原视频不是 MJPEG，逐帧比对无意义（走的是零误差直通）"); return -10; }
+
+    size_t len = 0;
+    uint8_t *b = slurp(video, &len);
+    if (!b) { snprintf(err, cap, "打不开原视频"); return -11; }
+    fr_t *fr = NULL; uint32_t nfr = 0;
+    if (!strcmp(vi.kind, "AVI")) {
+        avi_t a;
+        if (avi_parse(b, len, &a, err, cap) == 0) { fr = a.fr; nfr = a.n; } else { free(b); return -10; }
+    } else {
+        mp4_t m;
+        if (mp4_parse(b, len, &m, err, cap) == 0 && m.mjpeg) { fr = m.fr; nfr = m.nfr; } else { free(b); free(fr); return -10; }
+    }
+    int cnt = mpk_page_count(mpk);
+    if (cnt <= 0) { free(b); free(fr); snprintf(err, cap, "容器打不开"); return -11; }
+    uint32_t lim = nfr < (uint32_t)cnt ? nfr : (uint32_t)cnt;
+
+    double sum = 0, mn = 1e9; uint32_t done = 0; int mism = 0;
+    for (uint32_t i = 0; i < lim; i++) {
+        void *d = NULL; uint64_t dl = 0; uint8_t codec = 0, cs = 0;
+        uint32_t cw = 0, ch = 0;
+        if (mpk_read_page(mpk, i, &d, &dl, &cw, &ch, &codec, &cs, NULL, NULL)) continue;
+        if (codec != MPK_CODEC_JPEG) { mpk_free(d); continue; }
+        mpk_img im; memset(&im, 0, sizeof im);
+        if (mpk_jpeg_decode(b + fr[i].off, fr[i].len, &im)) { mpk_free(d); continue; }
+        mpk_img cur; memset(&cur, 0, sizeof cur);
+        if (vi.rot == 90 || vi.rot == 270) {
+            if (mpk_img_rotate90(&im, vi.rot == 90 ? 0 : 1, &cur)) { mpk_img_free(&im); mpk_free(d); continue; }
+            mpk_img_free(&im);
+        } else if (vi.rot == 180) {
+            mpk_img t1; memset(&t1, 0, sizeof t1);
+            if (mpk_img_rotate90(&im, 0, &t1)) { mpk_img_free(&im); mpk_free(d); continue; }
+            mpk_img_free(&im);
+            if (mpk_img_rotate90(&t1, 0, &cur)) { mpk_img_free(&t1); mpk_free(d); continue; }
+            mpk_img_free(&t1);
+        } else { cur = im; memset(&im, 0, sizeof im); }
+        if (vi.sar > 0 && fabs(vi.sar - 1.0) > 0.001) {
+            int nw = (int)(cur.w * vi.sar + 0.5); if (nw < 1) nw = 1; if (nw > 8000) nw = 8000;
+            mpk_img fx; memset(&fx, 0, sizeof fx);
+            if (mpk_img_area_resize(&cur, nw, cur.h, &fx)) { mpk_img_free(&cur); mpk_free(d); continue; }
+            mpk_img_free(&cur); cur = fx;
+        }
+        /* 容器帧比原帧小（画质档缩过）：把原帧按同一尺寸缩下来再比，比的是「这一档的画质损耗」 */
+        if (cw && ch && ((int)cw != cur.w || (int)ch != cur.h)) {
+            mpk_img rs; memset(&rs, 0, sizeof rs);
+            if (mpk_img_area_resize(&cur, (int)cw, (int)ch, &rs) == 0) {
+                mpk_img_free(&cur); cur = rs; mism++;
+            } else mism -= 0;
+        }
+        double ps = v_psnr((const uint8_t *)d, (size_t)dl, &cur);
+        mpk_img_free(&cur);
+        mpk_free(d);
+        if (ps <= 0) { mism++; continue; }
+        sum += ps; if (ps < mn) mn = ps; done++;
+    }
+    free(b); free(fr);
+    if (!done) { snprintf(err, cap, "没有可比的帧（容器里可能是零误差直通的原文件）"); return -10; }
+    if (avg) *avg = sum / done;
+    if (minp) *minp = mn;
+    if (n) *n = done;
+    if (mism) snprintf(err, cap, "%d 帧按容器尺寸缩放后比对", mism);
+    return 0;
+}
+
 int mpk_vpack(const char *path, const char *out, const mpk_preset *pr, int lossless,
               mpk_stats *st, char *rep, size_t cap, mpk_progress_fn cb, void *ud) {
     mpk_video_info vi;

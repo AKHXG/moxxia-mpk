@@ -435,6 +435,13 @@ static void *worker(void *ud) {
             vpr.gray = 0;                     /* 视频绝不自动转灰度 */
             vpr.subsample = c->chroma ? 0 : 1;
             rc = mpk_vpack(list[i], out, &vpr, c->mode == 5, &st, rep, sizeof rep, pack_progress, NULL);
+            if (!rc && strstr(rep, "重编码")) {   /* 真重编码过就顺手报画质，直通的不用比 */
+                double avg = 0, mn = 0; uint32_t vn = 0; char ve[128] = {0};
+                if (!mpk_vcompare(list[i], out, &avg, &mn, &vn, ve, sizeof ve)) {
+                    size_t l0 = strlen(rep);
+                    snprintf(rep + l0, sizeof rep > l0 ? sizeof rep - l0 : 0, " · 画质 %.2fdB（最低 %.2f）", avg, mn);
+                }
+            }
         }
         else if (c->mode == 0) rc = mpk_pack_pdf_guaranteed(list[i], out, (int)(c->ratio < 2 ? 10 : c->ratio), c->gray, 1, 1, &st, rep, sizeof rep, pack_progress, NULL);
         else if (c->mode == 1) rc = mpk_pack_pdf_target(list[i], out, (uint64_t)(c->target_mb * 1048576.0), c->gray, 1, 1, &st, rep, sizeof rep, pack_progress, NULL);
