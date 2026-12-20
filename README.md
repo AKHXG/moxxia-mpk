@@ -223,6 +223,8 @@ CRC32, EX3 fingerprint, layout sanity). Nothing is repacked or rewritten.
   percentage; the summary dialog gains **copy output path**; the default worker count is raised to the core
   count (max 4 instead of 3), which is where the SMask fast path now pays off.
 
+- **4.16 内核提速 13%，画质反而涨了。** 审计后动了五处：① `mpk_img_fit` 改成每趟边界预算（缩放 0.73s → 0.33s，2.2 倍）；② 锐化改定点运算（0.34s → 0.25s）；③ 修掉一个真缺陷 —— `fit` 内部和编码器**各锐化了一次**，等于同一页被锐两遍，同一档位输出从 7.11MB 掉到 6.60MB、PSNR 从 23.98dB 升到 **26.14dB**，白底黑边的毛刺也消失了；④ `idct8x8` 换连续访存写法；⑤ 编码器加「整块同色直接出 DC」的快速路径（黑白漫画白底受益）。整条管线 4.6s → 4.0s；一本 35 页 / 71.7MB 的漫画 PDF：**2.9s、6.60MB（9.2%）、峰值 49MB、4 级校验通过**，1/2/4/8 线程各 3 个样本全过。
+
 ## 10. License
 
 MIT — see [LICENSE](LICENSE).

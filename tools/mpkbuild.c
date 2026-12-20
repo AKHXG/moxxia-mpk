@@ -288,7 +288,7 @@ int main(int argc, char **argv) {
                "环境变量：MPK_THREADS 线程数 / MPK_SHARP 锐化(0 关) / MPK_SMASK 0 关闭透明页直通\n");
         return argc < 2 ? 64 : 0;
     }
-    if (!strcmp(argv[1], "pack")) return cmd_pack(argc, argv);
+    if (!strcmp(argv[1], "pack")) { int rc = cmd_pack(argc, argv); mpk_pack_dump_stage_times(); return rc; }
     if (!strcmp(argv[1], "verify")) return cmd_verify(argc, argv);
     if (!strcmp(argv[1], "info")) return cmd_info(argc, argv);
     if (!strcmp(argv[1], "pages")) return cmd_pages(argc, argv);

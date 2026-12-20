@@ -15,13 +15,17 @@ static const int zz[64] = {
 
 /* 正交 DCT 基：T[u][x] = c(u)/2 * cos((2x+1)uπ/16) */
 static float T[8][8];
+static float Tt[8][8];   /* Tt[x][u] = T[u][x]：IDCT 点积时两段内存都连续，编译器能向量化 */
 static int T_ready = 0;
 static void ensure_init(void);
 static void init_T(void) {
     if (T_ready) return;
     for (int u = 0; u < 8; u++)
-        for (int x = 0; x < 8; x++)
-            T[u][x] = (float)((u == 0 ? 0.3535533905932738 : 0.5) * cos((2 * x + 1) * u * 3.14159265358979323846 / 16.0));
+        for (int x = 0; x < 8; x++) {
+            float v = (float)((u == 0 ? 0.3535533905932738 : 0.5) * cos((2 * x + 1) * u * 3.14159265358979323846 / 16.0));
+            T[u][x] = v;
+            Tt[x][u] = v;
+        }
     T_ready = 1;
 }
 
@@ -120,40 +124,39 @@ typedef struct {
 } jdec;
 
 static void idct8x8(const float *in, uint8_t *out, int stride, int clampw, int clamph) {
-    float tmp[64];
+    /* 两趟都在连续内存上做点积（第一趟顺手转置）：原来是列跨步访问，编译器没法向量化 */
+    float tmp[64];   /* tmp[x*8 + y] = 第一趟后 (y,x) 的值 */
     for (int y = 0; y < 8; y++) {
         const float *row = in + y * 8;
         int az = 1;
         for (int i = 1; i < 8; i++) if (row[i] != 0.0f) { az = 0; break; }
         if (az) {
             float v = row[0] * 0.35355339f;
-            for (int x = 0; x < 8; x++) tmp[y * 8 + x] = v;
+            for (int x = 0; x < 8; x++) tmp[x * 8 + y] = v;
             continue;
         }
         for (int x = 0; x < 8; x++) {
-            float s = 0.0f;
-            for (int u = 0; u < 8; u++) s += row[u] * T[u][x];
-            tmp[y * 8 + x] = s;
+            const float *t = Tt[x];
+            tmp[x * 8 + y] = row[0] * t[0] + row[1] * t[1] + row[2] * t[2] + row[3] * t[3] +
+                             row[4] * t[4] + row[5] * t[5] + row[6] * t[6] + row[7] * t[7];
         }
     }
     for (int x = 0; x < 8; x++) {
-        float col[8];
+        const float *col = tmp + x * 8;
         int az = 1;
-        for (int u = 1; u < 8; u++) if (tmp[u * 8 + x] != 0.0f) { az = 0; break; }
+        for (int u = 1; u < 8; u++) if (col[u] != 0.0f) { az = 0; break; }
         if (az) {
-            float v = tmp[x] * 0.35355339f;
-            for (int y = 0; y < 8; y++) col[y] = v;
-        } else {
-            for (int u = 0; u < 8; u++) col[u] = tmp[u * 8 + x];
+            int v = (int)(col[0] * 0.35355339f + 128.5f);
+            if (v < 0) v = 0;
+            if (v > 255) v = 255;
+            if (x < clampw) for (int y = 0; y < clamph; y++) out[y * stride + x] = (uint8_t)v;
+            continue;
         }
         for (int y = 0; y < 8; y++) {
-            int v;
-            if (az) v = (int)(col[y] + 128.5f);
-            else {
-                float s = 0.0f;
-                for (int u = 0; u < 8; u++) s += col[u] * T[u][y];
-                v = (int)(s + 128.5f);
-            }
+            const float *t = Tt[y];
+            float acc = col[0] * t[0] + col[1] * t[1] + col[2] * t[2] + col[3] * t[3] +
+                        col[4] * t[4] + col[5] * t[5] + col[6] * t[6] + col[7] * t[7];
+            int v = (int)(acc + 128.5f);
             if (v < 0) v = 0;
             if (v > 255) v = 255;
             if (y < clamph && x < clampw) out[y * stride + x] = (uint8_t)v;
@@ -805,6 +808,15 @@ static void fdct8x8(const float *in, float *out) {
     }
 }
 
+/* 整块同色（漫画白底、纯色网点）直接出 DC：省掉一次 8x8 浮点 DCT，结果与 DCT 位精确一致 */
+static int blk_flat_dct(const float *b, float *out) {
+    const float v = b[0];
+    for (int i = 1; i < 64; i++) if (b[i] != v) return 0;
+    memset(out, 0, 64 * sizeof(float));
+    out[0] = v * 8.0f;
+    return 1;
+}
+
 static int bitlen(int v) {
     int n = 0;
     if (v < 0) v = -v;
@@ -940,7 +952,7 @@ int mpk_jpeg_encode(const uint8_t *rgb, int w, int h, int quality, int subsample
                             fY[y * 8 + x] = Y - 128.0f;
                         }
                     }
-                    fdct8x8(fY, blkY);
+                    if (!blk_flat_dct(fY, blkY)) fdct8x8(fY, blkY);
                     enc_block(&ws, blkY, ql, &predY, &dcl, &acl);
                 }
             }
@@ -975,8 +987,8 @@ int mpk_jpeg_encode(const uint8_t *rgb, int w, int h, int quality, int subsample
                     fCr[y * 8 + x] = cr;
                 }
             }
-            fdct8x8(fCb, blkCb);
-            fdct8x8(fCr, blkCr);
+            if (!blk_flat_dct(fCb, blkCb)) fdct8x8(fCb, blkCb);
+            if (!blk_flat_dct(fCr, blkCr)) fdct8x8(fCr, blkCr);
             enc_block(&ws, blkCb, qc, &predCb, &dcc, &acc);
             enc_block(&ws, blkCr, qc, &predCr, &dcc, &acc);
         }
@@ -1021,16 +1033,21 @@ void mpk_img_sharpen(mpk_img *im, double amount) {
     uint8_t *tmp = (uint8_t *)malloc((size_t)nw * nh * 3);
     if (!tmp) return;
     memcpy(tmp, im->pix, (size_t)nw * nh * 3);
+    /* 定点实现：v = ctr + a*(ctr - 四邻均值)，a 用 1/1000 定点，省掉 3M 次 double 乘 */
+    int a = (int)(amount * 1000.0 + 0.5);
     for (int y = 0; y < nh; y++) {
         int ym = y > 0 ? y - 1 : 0, yp = y + 1 < nh ? y + 1 : nh - 1;
+        const uint8_t *r0 = tmp + (size_t)y * nw * 3;
+        const uint8_t *rm = tmp + (size_t)ym * nw * 3;
+        const uint8_t *rp = tmp + (size_t)yp * nw * 3;
+        uint8_t *o = im->pix + (size_t)y * nw * 3;
         for (int x = 0; x < nw; x++) {
             int xm = x > 0 ? x - 1 : 0, xp = x + 1 < nw ? x + 1 : nw - 1;
             for (int c = 0; c < 3; c++) {
-                double ctr = tmp[((size_t)y * nw + x) * 3 + c];
-                double nb = (tmp[((size_t)y * nw + xm) * 3 + c] + tmp[((size_t)y * nw + xp) * 3 + c] +
-                             tmp[((size_t)ym * nw + x) * 3 + c] + tmp[((size_t)yp * nw + x) * 3 + c]) / 4.0;
-                double v = ctr + amount * (ctr - nb);
-                im->pix[((size_t)y * nw + x) * 3 + c] = (uint8_t)(v < 0 ? 0 : (v > 255 ? 255 : v));
+                int ctr = r0[x * 3 + c];
+                int nb4 = rm[x * 3 + c] + rp[x * 3 + c] + r0[xm * 3 + c] + r0[xp * 3 + c];
+                int v = (ctr * 4000 + a * (ctr * 4 - nb4)) / 4000;
+                o[x * 3 + c] = (uint8_t)(v < 0 ? 0 : (v > 255 ? 255 : v));
             }
         }
     }
@@ -1055,34 +1072,42 @@ int mpk_img_fit(const mpk_img *src, int max_dim, mpk_img *dst) {
     dst->w = nw; dst->h = nh;
     dst->pix = (uint8_t *)malloc((size_t)nw * nh * 3);
     if (!dst->pix) return -3;
-    /* box 均值：积分列向量，逐行累加 */
-    int *col = (int *)calloc((size_t)w * 3, sizeof(int));
-    if (!col) { free(dst->pix); dst->pix = NULL; return -3; }
+
+    /* 边界只算一次：原来每个输出行都要重算一遍 x 边界，nw*h 次 double 运算白烧 */
+    int *xb = (int *)malloc(sizeof(int) * (size_t)(nw + 1));
+    int *yb = (int *)malloc(sizeof(int) * (size_t)(nh + 1));
     int *acc = (int *)calloc((size_t)nw * 3, sizeof(int));
     int *cnt = (int *)calloc((size_t)nw, sizeof(int));
-    if (!acc || !cnt) { free(col); free(acc); free(cnt); free(dst->pix); dst->pix = NULL; return -3; }
+    if (!xb || !yb || !acc || !cnt) { free(xb); free(yb); free(acc); free(cnt); free(dst->pix); dst->pix = NULL; return -3; }
+    for (int x = 0; x <= nw; x++) {
+        int v = (int)((double)x * w / nw + 0.5);
+        if (v > w) v = w;
+        xb[x] = v;
+    }
+    for (int y = 0; y <= nh; y++) {
+        int v = (int)((double)y * h / nh + 0.5);
+        if (v > h) v = h;
+        yb[y] = v;
+    }
 
-    int ysrc = 0;
     for (int y = 0; y < nh; y++) {
-        int y1 = (int)((double)(y + 1) * h / nh + 0.5);
-        if (y1 <= ysrc) y1 = ysrc + 1;
+        int y0 = yb[y], y1 = yb[y + 1];
+        if (y1 <= y0) y1 = y0 + 1;
+        if (y0 >= h) y0 = h - 1;
         if (y1 > h) y1 = h;
         memset(acc, 0, (size_t)nw * 3 * sizeof(int));
         memset(cnt, 0, (size_t)nw * sizeof(int));
-        for (int yy = ysrc; yy < y1; yy++) {
+        for (int yy = y0; yy < y1; yy++) {
             const uint8_t *row = src->pix + (size_t)yy * w * 3;
-            int xs = 0;
             for (int x = 0; x < nw; x++) {
-                int x1 = (int)((double)(x + 1) * w / nw + 0.5);
-                if (x1 <= xs) x1 = xs + 1;
+                int x0 = xb[x], x1 = xb[x + 1];
+                if (x1 <= x0) x1 = x0 + 1;
                 if (x1 > w) x1 = w;
                 int r = 0, g = 0, b = 0;
-                for (int xx = xs; xx < x1; xx++) {
-                    r += row[xx * 3]; g += row[xx * 3 + 1]; b += row[xx * 3 + 2];
-                }
+                const uint8_t *p = row + (size_t)x0 * 3;
+                for (int xx = x0; xx < x1; xx++, p += 3) { r += p[0]; g += p[1]; b += p[2]; }
                 acc[x * 3] += r; acc[x * 3 + 1] += g; acc[x * 3 + 2] += b;
-                cnt[x] += x1 - xs;
-                xs = x1;
+                cnt[x] += x1 - x0;
             }
         }
         uint8_t *o = dst->pix + (size_t)y * nw * 3;
@@ -1092,13 +1117,9 @@ int mpk_img_fit(const mpk_img *src, int max_dim, mpk_img *dst) {
             o[x * 3 + 1] = (uint8_t)(acc[x * 3 + 1] / c);
             o[x * 3 + 2] = (uint8_t)(acc[x * 3 + 2] / c);
         }
-        ysrc = y1;
-        if (ysrc >= h) ysrc = h - 1;
     }
-    free(col); free(acc); free(cnt);
-
-    /* 缩小后轻度反锐化：等体积下线条更利落 */
-    if ((double)w / nw > 1.15) mpk_img_sharpen(dst, mpk_sharp_default());
+    free(xb); free(yb); free(acc); free(cnt);
+    /* 反锐化不在这里做：调用方（encode_one）知道是否已经缩过，只做一次，避免双重锐化 */
     return 0;
 }
 

@@ -69,3 +69,6 @@ int mpk_pack_from_jpegs(const char *out_path, const char *src_name, uint64_t src
                         const mpk_preset *pr, mpk_stats *st);
 
 #endif
+
+/* 开发用：设置 MPK_PACK_DBG=1 时打印分阶段耗时 */
+void mpk_pack_dump_stage_times(void);

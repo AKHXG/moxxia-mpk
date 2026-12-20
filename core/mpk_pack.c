@@ -1,5 +1,7 @@
 /* MPK 打包实现 */
 #include "mpk_pack.h"
+#include <time.h>
+#include <stdio.h>
 #include "mpk_pdf.h"
 #include "mpk_jpeg.h"
 #include <stdio.h>
@@ -86,7 +88,16 @@ static int pk_rss(void) {
     return kb / 1024;
 }
 
+/* 分阶段计时（MPK_PACK_DBG=1 时汇总打印，用来找瓶颈） */
+static double g_t_dec, g_t_fit, g_t_enc, g_t_sharp;
+static int    g_t_n;
+static double now_s(void) {
+    struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (double)ts.tv_sec + ts.tv_nsec / 1e9;
+}
+
 static int encode_one(mpk_pdf *d, int i, const mpk_preset *pr, mt_slot *s) {
+    double t_dec0 = now_s();
     mpk_page pi;
     if (mpk_pdf_page(d, i, &pi)) {
         snprintf(s->err, sizeof s->err, "第 %d 页解析失败", i + 1);
@@ -103,6 +114,7 @@ static int encode_one(mpk_pdf *d, int i, const mpk_preset *pr, mt_slot *s) {
         snprintf(s->err, sizeof s->err, "第 %d 页：%s", i + 1, err[0] ? err : "图像解码失败");
         return -10;
     }
+    double t_dec1 = now_s();
     mpk_img fit;
     memset(&fit, 0, sizeof fit);
     if (im.w <= pr->max_dim && im.h <= pr->max_dim) {
@@ -113,9 +125,11 @@ static int encode_one(mpk_pdf *d, int i, const mpk_preset *pr, mt_slot *s) {
     }
     mpk_img_free(&im);
 
+    double t_fit1 = now_s();
     /* 解码阶段已经缩过（DCT 域降采样），补一层反锐化，线条更利落 */
     if (pi.img_w > 0 && (double)pi.img_w / (fit.w > 0 ? fit.w : 1) > 1.15)
         mpk_img_sharpen(&fit, mpk_sharp_default());
+    double t_sh1 = now_s();
 
     int use_gray = pr->gray == 1 || (pr->gray == 2 && nearly_gray(&fit));
     if (use_gray && pr->gray != 1) to_gray(&fit);
@@ -131,7 +145,18 @@ static int encode_one(mpk_pdf *d, int i, const mpk_preset *pr, mt_slot *s) {
     if (e2) { snprintf(s->err, sizeof s->err, "第 %d 页：JPEG 编码失败", i + 1); return -10; }
     s->jpg = jpg;
     s->len = jlen;
+    {
+        double t3 = now_s();
+        g_t_dec += t_dec1 - t_dec0; g_t_fit += t_fit1 - t_dec1;
+        g_t_sharp += t_sh1 - t_fit1; g_t_enc += t3 - t_sh1; g_t_n++;
+    }
     return 0;
+}
+
+void mpk_pack_dump_stage_times(void) {
+    if (!g_t_n || !getenv("MPK_PACK_DBG")) return;
+    fprintf(stderr, "[stage] n=%d 解压+解码 %.2fs  缩放 %.2fs  锐化 %.2fs  JPEG编码 %.2fs\n",
+            g_t_n, g_t_dec, g_t_fit, g_t_sharp, g_t_enc);
 }
 
 static void *mt_worker(void *arg) {
