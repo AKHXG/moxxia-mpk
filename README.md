@@ -208,6 +208,16 @@ the core string (`MPK 4.0 engine / container 1.1 / pure C / zero deps`).
   `mpk pack <pdf|dir> --outdir <dir> --guarantee 10`, plus `verify` / `info` / `pages` and a
   `批量压缩.sh` wrapper.
 
+## 11. Desktop app (5.0)
+
+`desk/` builds `mpk-app`, a single self-contained program (no toolkit, no frameworks): it serves its
+own UI on `127.0.0.1` and opens it in a Chromium `--app` window, so it looks like a normal desktop app.
+Three tabs: **pack** (pick a folder, pick an output folder, batch → `.mpk` with live page-level progress),
+**view** (open an `.mpk`, thumbnail grid, full page, arrow keys — pages are served as the original JPEG
+bytes straight out of the container), and **Aster packages** (read-only parsing of `ASPA .asp`,
+`ASEPKG1 .ase`, `AUP1 .aup` and `.xn` sources: name/title, version, category, body length, recomputed
+CRC32, EX3 fingerprint, layout sanity). Nothing is repacked or rewritten.
+
 ## 10. License
 
 MIT — see [LICENSE](LICENSE).

@@ -15,3 +15,5 @@ android/local.properties
 
 # 4.0 起 App 源码不公开
 android/
+desk/mpk-app
+desk/ui_html.h

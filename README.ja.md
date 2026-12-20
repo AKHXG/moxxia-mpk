@@ -197,6 +197,15 @@ gcc -O2 -Icore -o mpkbuild tools/mpkbuild.c core/*.c -lm -lpthread
   `mpk pack <pdf|ディレクトリ> --outdir <dir> --guarantee 10`、`verify` / `info` / `pages`、
   および `批量压缩.sh`。
 
+## 11. デスクトップアプリ（5.0）
+
+`desk/` から `mpk-app` をビルドできます。単一の自己完結バイナリで、`127.0.0.1` に UI を配信し
+Chromium の `--app` モードで開くため、普通のデスクトップアプリの窓として使えます。タブは 3 つ：
+**圧縮**（フォルダ選択 → 出力先選択 → 一括 `.mpk`、ページ単位の進捗）、**閲覧**（`.mpk` を開いて
+サムネイル一覧＋大画面＋矢印キー、ページはコンテナ内の JPEG をそのまま配信）、**Aster パッケージ**
+（`ASPA .asp` / `ASEPKG1 .ase` / `AUP1 .aup` / `.xn` の読み取り専用解析：名前・バージョン・分類・
+本体長・CRC32 再計算・EX3 指紋・レイアウト整合性）。再パッケージや書き換えは行いません。
+
 ## 10. ライセンス
 
 MIT — [LICENSE](LICENSE) を参照。

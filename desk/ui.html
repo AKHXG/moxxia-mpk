@@ -1,0 +1,427 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>墨匣 MPK · 桌面版</title>
+<style>
+:root{
+  --ink:#1b2440; --ink2:#5b6480; --line:rgba(255,255,255,.75);
+  --violet:#6a5cff; --violet2:#8b6bff; --ok:#1f9e6b; --bad:#d2495b;
+}
+*{box-sizing:border-box}
+html,body{height:100%}
+body{
+  margin:0; color:var(--ink); font:14px/1.6 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",system-ui,sans-serif;
+  background:
+    radial-gradient(1200px 600px at 12% -10%, #dfe7ff 0%, rgba(223,231,255,0) 60%),
+    radial-gradient(900px 500px at 92% 8%, #ffe6f3 0%, rgba(255,230,243,0) 55%),
+    radial-gradient(1000px 700px at 70% 110%, #e2fbf3 0%, rgba(226,251,243,0) 60%),
+    linear-gradient(180deg,#f7f9ff 0%, #eef2ff 55%, #f6f7ff 100%);
+  background-attachment:fixed;
+}
+.glass{
+  background:linear-gradient(180deg, rgba(255,255,255,.82), rgba(255,255,255,.62));
+  border:1px solid var(--line); border-radius:22px;
+  box-shadow:0 18px 40px -22px rgba(28,38,80,.4), inset 0 1px 0 rgba(255,255,255,.95);
+  backdrop-filter:blur(18px) saturate(1.2);
+}
+.wrap{max-width:1080px; margin:0 auto; padding:26px 20px 60px}
+header{display:flex; align-items:center; gap:14px; margin-bottom:18px}
+.logo{width:52px;height:52px;border-radius:16px;background:linear-gradient(150deg,#7d6bff,#a97bff 60%,#ff9ec7);
+  box-shadow:0 12px 24px -12px rgba(110,90,255,.85), inset 0 1px 0 rgba(255,255,255,.6);
+  display:grid;place-items:center;color:#fff;font-weight:700;font-size:20px}
+h1{font-size:22px;margin:0;letter-spacing:.5px}
+.sub{color:var(--ink2);font-size:12.5px;margin-top:2px}
+nav{display:flex;gap:8px;margin-left:auto}
+nav button{
+  border:1px solid var(--line); background:rgba(255,255,255,.7); color:var(--ink);
+  padding:9px 16px;border-radius:14px;cursor:pointer;font-size:13.5px;transition:.18s;
+  box-shadow:0 8px 18px -14px rgba(30,40,90,.6), inset 0 1px 0 #fff;
+}
+nav button.on{background:linear-gradient(180deg,#7a68ff,#6a5cff);color:#fff;border-color:transparent;
+  box-shadow:0 12px 22px -12px rgba(106,92,255,.9)}
+section{display:none} section.on{display:block}
+.card{padding:18px 18px}
+.row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+.path{flex:1;min-width:260px;padding:11px 14px;border-radius:14px;border:1px solid rgba(28,38,90,.12);
+  background:rgba(255,255,255,.85);font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+button.btn{border:0;border-radius:14px;padding:11px 18px;cursor:pointer;font-size:13.5px;color:#fff;
+  background:linear-gradient(180deg,#8a74ff,#6a5cff);box-shadow:0 12px 22px -14px rgba(106,92,255,.95), inset 0 1px 0 rgba(255,255,255,.5)}
+button.btn.ghost{background:rgba(255,255,255,.85);color:var(--ink);border:1px solid var(--line);box-shadow:0 8px 18px -16px rgba(30,40,90,.7)}
+button.btn:disabled{opacity:.5;cursor:not-allowed}
+.opts{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:12px;margin-top:14px}
+label.f{display:block;font-size:12px;color:var(--ink2);margin-bottom:5px}
+select,input[type=text],input[type=number]{
+  width:100%;padding:10px 12px;border-radius:12px;border:1px solid rgba(28,38,90,.13);
+  background:rgba(255,255,255,.9);font-size:13px;color:var(--ink)}
+.prog{height:12px;border-radius:99px;background:rgba(28,38,90,.08);overflow:hidden;margin-top:14px}
+.prog>i{display:block;height:100%;width:0;border-radius:99px;
+  background:linear-gradient(90deg,#6a5cff,#9a7bff 55%,#ff9ec7);transition:width .3s}
+.hint{font-size:12px;color:var(--ink2);margin-top:8px}
+table{width:100%;border-collapse:collapse;font-size:12.5px;margin-top:10px}
+th,td{text-align:left;padding:7px 6px;border-bottom:1px solid rgba(28,38,90,.07)}
+th{color:var(--ink2);font-weight:500;font-size:11.5px}
+td.num{font-variant-numeric:tabular-nums}
+.tag{display:inline-block;padding:2px 8px;border-radius:99px;font-size:11px;background:rgba(31,158,107,.12);color:var(--ok)}
+.tag.bad{background:rgba(210,73,91,.12);color:var(--bad)}
+.mono{font-family:ui-monospace,Menlo,Consolas,monospace}
+/* 目录浏览 */
+.mask{position:fixed;inset:0;background:rgba(24,30,60,.28);backdrop-filter:blur(6px);display:none;z-index:50}
+.mask.on{display:grid;place-items:center}
+.modal{width:min(760px,92vw);max-height:80vh;display:flex;flex-direction:column;padding:16px}
+.list{overflow:auto;margin-top:10px;border-radius:14px;border:1px solid rgba(28,38,90,.08);background:rgba(255,255,255,.6)}
+.item{display:flex;gap:8px;align-items:center;padding:8px 12px;cursor:pointer;border-bottom:1px solid rgba(28,38,90,.05);font-size:13px}
+.item:hover{background:rgba(106,92,255,.07)}
+.item .sz{margin-left:auto;color:var(--ink2);font-size:11.5px}
+.ic{width:18px;text-align:center}
+/* 查看器 */
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(132px,1fr));gap:12px;margin-top:14px}
+.thumb{border-radius:12px;overflow:hidden;border:1px solid var(--line);background:#fff;cursor:zoom-in;
+  box-shadow:0 10px 20px -18px rgba(30,40,90,.8);position:relative}
+.thumb img{display:block;width:100%;height:auto}
+.thumb span{position:absolute;left:6px;bottom:6px;background:rgba(20,26,50,.55);color:#fff;font-size:10.5px;padding:1px 7px;border-radius:99px}
+.viewer{position:fixed;inset:0;background:rgba(18,22,42,.82);display:none;z-index:60;place-items:center;padding:24px}
+.viewer.on{display:grid}
+.viewer img{max-width:96vw;max-height:88vh;border-radius:10px;box-shadow:0 30px 60px -20px #000}
+.viewer .nav{position:absolute;bottom:26px;display:flex;gap:10px;background:rgba(255,255,255,.14);padding:8px 14px;border-radius:99px;color:#fff;font-size:13px;align-items:center}
+.viewer .nav button{background:rgba(255,255,255,.2);border:0;color:#fff;padding:6px 14px;border-radius:99px;cursor:pointer}
+.kv{display:grid;grid-template-columns:120px 1fr;gap:6px 14px;font-size:13px;margin-top:12px}
+.kv b{font-weight:500;color:var(--ink2)}
+pre{background:rgba(255,255,255,.75);border:1px solid var(--line);border-radius:14px;padding:12px;overflow:auto;font-size:12px;margin-top:12px;max-height:340px}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div class="logo">墨</div>
+    <div>
+      <h1>墨匣 MPK <span style="font-size:12px;color:var(--ink2)">桌面版 5.0</span></h1>
+      <div class="sub">漫画 / 扫描 PDF · 极限压缩 · 批量 · 容器浏览 · Aster 包查看</div>
+    </div>
+    <nav>
+      <button class="on" data-t="pack">压缩</button>
+      <button data-t="view">查看</button>
+      <button data-t="pkg">Aster 包</button>
+    </nav>
+  </header>
+
+  <!-- ============ 压缩 ============ -->
+  <section id="sec-pack" class="on">
+    <div class="glass card">
+      <div class="row">
+        <div class="path" id="srcPath">还没有选源：选一个目录（会递归找 PDF），或选单个 PDF</div>
+        <button class="btn ghost" onclick="pick('src',1)">选择目录</button>
+        <button class="btn ghost" onclick="pick('src',0)">选单个 PDF</button>
+      </div>
+      <div class="row" style="margin-top:10px">
+        <div class="path" id="outPath">还没有选输出目录</div>
+        <button class="btn ghost" onclick="pick('out',1)">选择输出目录</button>
+      </div>
+      <div class="opts">
+        <div>
+          <label class="f">压缩方式</label>
+          <select id="mode">
+            <option value="0">至少压 N 倍（推荐）</option>
+            <option value="1">压到目标体积</option>
+            <option value="2">压到原体积百分比</option>
+            <option value="3">指定画质档</option>
+          </select>
+        </div>
+        <div id="o-ratio">
+          <label class="f">倍数</label>
+          <select id="ratio"><option>10</option><option>8</option><option>12</option><option>15</option><option>20</option></select>
+        </div>
+        <div id="o-mb" style="display:none">
+          <label class="f">目标体积（MB）</label>
+          <input type="number" id="targetMb" value="7" min="0.2" step="0.5">
+        </div>
+        <div id="o-pct" style="display:none">
+          <label class="f">压到原体积的 %</label>
+          <input type="number" id="pct" value="10" min="1" max="90">
+        </div>
+        <div id="o-dim" style="display:none">
+          <label class="f">最长边像素</label>
+          <select id="dim"><option>2000</option><option>1600</option><option selected>1280</option><option>1080</option><option>960</option><option>880</option></select>
+        </div>
+        <div id="o-q" style="display:none">
+          <label class="f">JPEG 质量</label>
+          <select id="quality"><option>82</option><option>74</option><option selected>64</option><option>48</option><option>40</option></select>
+        </div>
+        <div>
+          <label class="f">黑白页</label>
+          <select id="gray"><option value="2">自动识别</option><option value="1">强制灰度</option><option value="0">保持彩色</option></select>
+        </div>
+        <div>
+          <label class="f">透明页（SMask）</label>
+          <select id="smask"><option value="1">直通合成（快、画质好）</option><option value="0">视为需渲染</option></select>
+        </div>
+        <div>
+          <label class="f">并发线程</label>
+          <select id="threads"><option value="0">自动</option><option>2</option><option>4</option><option>6</option><option>8</option></select>
+        </div>
+        <div>
+          <label class="f">细节增强</label>
+          <select id="sharp"><option value="1">开（缩小后锐化）</option><option value="0">关</option></select>
+        </div>
+      </div>
+      <div class="row" style="margin-top:16px">
+        <button class="btn" id="startBtn" onclick="startPack()">开始压缩</button>
+        <button class="btn ghost" id="stopBtn" onclick="stopPack()" disabled>停止</button>
+        <span class="hint" id="jobMsg" style="margin:0 0 0 6px"></span>
+      </div>
+      <div class="prog"><i id="bar"></i></div>
+      <div class="hint" id="pageInfo">待机</div>
+      <table id="resTable" style="display:none">
+        <thead><tr><th>文件</th><th>原大小</th><th>输出</th><th>倍数</th><th>用时</th><th>结果</th></tr></thead>
+        <tbody id="resBody"></tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- ============ 查看 ============ -->
+  <section id="sec-view">
+    <div class="glass card">
+      <div class="row">
+        <div class="path" id="mpkPath">选一个 .mpk 文件（或从「压缩」完成后点结果里的文件名）</div>
+        <button class="btn ghost" onclick="pickFile('mpk')">选择 .mpk</button>
+      </div>
+      <div class="kv" id="mpkInfo"></div>
+      <div class="grid" id="mpkGrid"></div>
+    </div>
+  </section>
+
+  <!-- ============ Aster 包 ============ -->
+  <section id="sec-pkg">
+    <div class="glass card">
+      <div class="row">
+        <div class="path" id="pkgPath">选一个 .asp / .ase / .aup / .xn</div>
+        <button class="btn ghost" onclick="pickFile('pkg')">选择包文件</button>
+      </div>
+      <div class="kv" id="pkgInfo"></div>
+      <pre id="pkgText" style="display:none"></pre>
+      <div class="hint">只读解析，不重打包、不改字节。规范：Maxx-EX/aster-pkg（ASPA / ASEPKG1 / AUP1）。</div>
+    </div>
+  </section>
+</div>
+
+<div class="mask" id="mask">
+  <div class="glass modal">
+    <div class="row">
+      <div class="path" id="browsePath">/</div>
+      <button class="btn ghost" onclick="goUp()">上一层</button>
+      <button class="btn" onclick="confirmPick()">选这个</button>
+      <button class="btn ghost" onclick="closeMask()">取消</button>
+    </div>
+    <div class="list" id="browseList"></div>
+  </div>
+</div>
+
+<div class="viewer" id="viewer" onclick="if(event.target.id==='viewer')closeViewer()">
+  <img id="viewerImg" alt="">
+  <div class="nav">
+    <button onclick="event.stopPropagation();stepPage(-1)">上一页</button>
+    <span id="viewerPage">1 / 1</span>
+    <button onclick="event.stopPropagation();stepPage(1)">下一页</button>
+  </div>
+</div>
+
+<script>
+const $ = s => document.querySelector(s);
+let tab = 'pack';
+document.querySelectorAll('nav button').forEach(b => b.onclick = () => {
+  document.querySelectorAll('nav button').forEach(x => x.classList.remove('on'));
+  document.querySelectorAll('section').forEach(x => x.classList.remove('on'));
+  b.classList.add('on');
+  tab = b.dataset.t;
+  $('#sec-' + tab).classList.add('on');
+});
+
+$('#mode').onchange = () => {
+  const m = $('#mode').value;
+  $('#o-ratio').style.display = m === '0' ? '' : 'none';
+  $('#o-mb').style.display = m === '1' ? '' : 'none';
+  $('#o-pct').style.display = m === '2' ? '' : 'none';
+  $('#o-dim').style.display = m === '3' ? '' : 'none';
+  $('#o-q').style.display = m === '3' ? '' : 'none';
+};
+
+let SRC = '', OUT = '', MPK = '', PKGF = '';
+let browseMode = {which: 'src', dirOnly: 1, path: ''};
+let currentPages = 0, currentIdx = 0, currentFile = '';
+
+/* ---------- 目录浏览 ---------- */
+function pick(which, dirOnly) {
+  browseMode = {which, dirOnly, path: which === 'src' ? (SRC || '') : (OUT || '')};
+  $('#mask').classList.add('on');
+  loadDir(browseMode.path);
+}
+function pickFile(which) {
+  browseMode = {which, dirOnly: 0, path: which === 'mpk' ? (MPK || '') : (PKGF || '')};
+  $('#mask').classList.add('on');
+  loadDir(browseMode.path);
+}
+async function loadDir(p) {
+  const r = await fetch('/api/ls?p=' + encodeURIComponent(p || '')).then(r => r.json());
+  if (!r.ok) { alert(r.err || '打不开'); return; }
+  browseMode.path = r.path;
+  $('#browsePath').textContent = r.path;
+  const box = $('#browseList');
+  box.innerHTML = '';
+  r.dirs.forEach(d => box.appendChild(row('📁', d, '', () => loadDir(r.path + '/' + d))));
+  r.files.forEach(f => {
+    const keep = /\.(pdf|mpk|asp|ase|aup|xn|cbz|zip)$/i.test(f.n);
+    if (!keep) return;
+    box.appendChild(row('📄', f.n, fmt(f.s), () => {
+      if (browseMode.dirOnly) { loadDir(r.path + '/' + f.n); }
+      else selectFile(r.path + '/' + f.n);
+    }));
+  });
+}
+function row(ic, name, size, on) {
+  const d = document.createElement('div');
+  d.className = 'item';
+  d.innerHTML = `<span class="ic">${ic}</span><span>${esc(name)}</span><span class="sz">${size}</span>`;
+  d.onclick = on;
+  return d;
+}
+function goUp() {
+  const parts = browseMode.path.split('/').filter(Boolean);
+  parts.pop();
+  loadDir('/' + parts.join('/'));
+}
+function confirmPick() {
+  const p = browseMode.path;
+  if (browseMode.which === 'src') { SRC = p; $('#srcPath').textContent = p; }
+  else if (browseMode.which === 'out') { OUT = p; $('#outPath').textContent = p; }
+  closeMask();
+}
+function selectFile(p) {
+  if (browseMode.which === 'mpk') { MPK = p; $('#mpkPath').textContent = p; openMpk(p); }
+  else { PKGF = p; $('#pkgPath').textContent = p; openPkg(p); }
+  closeMask();
+}
+function closeMask() { $('#mask').classList.remove('on'); }
+
+/* ---------- 压缩 ---------- */
+async function startPack() {
+  if (!SRC) { alert('先选源目录'); return; }
+  if (!OUT) { alert('先选输出目录'); return; }
+  const body = {
+    src: SRC, out: OUT, mode: +$('#mode').value, ratio: +$('#ratio').value,
+    targetMb: +$('#targetMb').value, pct: +$('#pct').value, dim: +$('#dim').value,
+    quality: +$('#quality').value, gray: +$('#gray').value, smask: +$('#smask').value,
+    threads: +$('#threads').value, sharp: +$('#sharp').value
+  };
+  const r = await fetch('/api/pack', {method: 'POST', body: JSON.stringify(body)}).then(r => r.json());
+  if (!r.ok) { alert(r.err || '起不来'); return; }
+  $('#startBtn').disabled = true; $('#stopBtn').disabled = false;
+  $('#resTable').style.display = '';
+  $('#resBody').innerHTML = '';
+  tick();
+}
+async function stopPack() { await fetch('/api/cancel'); }
+
+let timer = null;
+async function tick() {
+  const r = await fetch('/api/progress').then(r => r.json());
+  const pct = r.total ? Math.round(100 * (r.done + (r.pc && r.pt ? r.pc / r.pt : 0)) / r.total) : 0;
+  $('#bar').style.width = Math.max(0, Math.min(100, pct)) + '%';
+  $('#jobMsg').textContent = r.msg || '';
+  $('#pageInfo').textContent = r.running
+    ? `${r.cur || ''} · 第 ${r.pc || 0}/${r.pt || 0} 页 · 已完成 ${r.done}/${r.total}`
+    : (r.total ? `完成 ${r.done}/${r.total} 文件，合计 ${fmt(r.bin)} → ${fmt(r.bout)}` : '待机');
+  renderRes(r.res);
+  if (r.running) timer = setTimeout(tick, 400);
+  else { $('#startBtn').disabled = false; $('#stopBtn').disabled = true; clearTimeout(timer); }
+}
+function renderRes(res) {
+  const tb = $('#resBody');
+  tb.innerHTML = '';
+  res.forEach(x => {
+    const ratio = x.out ? (x.in / x.out).toFixed(1) + '×' : '—';
+    const tr = document.createElement('tr');
+    tr.innerHTML = `<td><a href="#" onclick="openMpkFromOut('${esc(x.n)}');return false">${esc(x.n)}</a></td>
+      <td class="num">${fmt(x.in)}</td><td class="num">${x.ok ? fmt(x.out) : '—'}</td>
+      <td class="num">${x.ok ? ratio : '—'}</td><td class="num">${x.t.toFixed(1)}s</td>
+      <td>${x.ok ? '<span class="tag">完整</span>' : '<span class="tag bad">失败</span> ' + esc(x.note || '')}</td>`;
+    tb.appendChild(tr);
+  });
+}
+function openMpkFromOut(name) {
+  const base = name.replace(/\.(pdf|PDF)$/, '') + '.mpk';
+  MPK = OUT.replace(/\/$/, '') + '/' + base;
+  $('#mpkPath').textContent = MPK;
+  document.querySelector('nav button[data-t="view"]').click();
+  openMpk(MPK);
+}
+
+/* ---------- 查看 .mpk ---------- */
+async function openMpk(p) {
+  const r = await fetch('/api/mpk?f=' + encodeURIComponent(p)).then(r => r.json());
+  if (!r.ok) { $('#mpkInfo').innerHTML = `<b>读不了</b><span>${esc(r.err || '')}</span>`; $('#mpkGrid').innerHTML = ''; return; }
+  $('#mpkInfo').innerHTML = `
+    <b>页数</b><span>${r.pages}</span>
+    <b>容器体积</b><span>${fmt(r.size)}</span>
+    <b>原文件</b><span>${esc(r.src)} · ${fmt(r.src_size)}</span>
+    <b>压缩比</b><span>${(r.src_size / r.size).toFixed(2)}× （${(100 * r.size / r.src_size).toFixed(1)}%）</span>
+    <b>结构校验</b><span>${r.verify === 0 ? '<span class="tag">头部/索引/页CRC 全过</span>' : '<span class="tag bad">有 ' + r.verify + ' 项不符</span>'}</span>`;
+  const g = $('#mpkGrid');
+  g.innerHTML = '';
+  currentPages = r.pages; currentFile = p;
+  for (let i = 0; i < r.pages; i++) {
+    const d = document.createElement('div');
+    d.className = 'thumb';
+    d.innerHTML = `<img loading="lazy" src="/page?f=${encodeURIComponent(p)}&i=${i}"><span>${i + 1}</span>`;
+    d.onclick = () => showViewer(i);
+    g.appendChild(d);
+  }
+}
+function showViewer(i) {
+  currentIdx = (i + currentPages) % currentPages;
+  $('#viewerImg').src = `/page?f=${encodeURIComponent(currentFile)}&i=${currentIdx}`;
+  $('#viewerPage').textContent = `${currentIdx + 1} / ${currentPages}`;
+  $('#viewer').classList.add('on');
+}
+function stepPage(d) { showViewer(currentIdx + d); }
+function closeViewer() { $('#viewer').classList.remove('on'); }
+document.addEventListener('keydown', e => {
+  if (!$('#viewer').classList.contains('on')) return;
+  if (e.key === 'ArrowRight') stepPage(1);
+  if (e.key === 'ArrowLeft') stepPage(-1);
+  if (e.key === 'Escape') closeViewer();
+});
+
+/* ---------- Aster 包 ---------- */
+async function openPkg(p) {
+  const r = await fetch('/api/pkg?f=' + encodeURIComponent(p)).then(r => r.json());
+  const t = $('#pkgText'); t.style.display = 'none';
+  if (!r.ok) { $('#pkgInfo').innerHTML = `<b>识别结果</b><span>${esc(r.err || '')}</span>`; return; }
+  const crc = r.crc === 1 ? '<span class="tag">CRC32 通过</span>' : r.crc === 0 ? '<span class="tag bad">CRC32 不符</span>' : '未校验（包体过大）';
+  $('#pkgInfo').innerHTML = `
+    <b>格式</b><span class="mono">${esc(r.kind)}</span>
+    <b>名称/标题</b><span>${esc(r.name) || '—'}</span>
+    <b>版本</b><span class="mono">${esc(r.version) || '—'}</span>
+    ${r.category ? `<b>分类</b><span class="mono">${esc(r.category)}</span>` : ''}
+    ${r.desc ? `<b>描述</b><span>${esc(r.desc)}</span>` : ''}
+    ${r.ex3 ? `<b>EX3 指纹</b><span class="mono">${esc(r.ex3)}</span>` : ''}
+    <b>头 / 包体</b><span class="mono">${r.hdr} B + ${fmt(r.body)}（文件 ${fmt(r.file)}）</span>
+    <b>完整性</b><span>${crc} ${r.layout ? '' : '· <span class="tag bad">偏移/长度不自洽</span>'}</span>
+    <b>结论</b><span>${esc(r.note)}</span>`;
+  if (r.kind === 'XING') {
+    const txt = await fetch('/text?f=' + encodeURIComponent(p)).then(x => x.text());
+    t.textContent = txt; t.style.display = '';
+  }
+}
+
+function fmt(n) {
+  if (n == null) return '—';
+  const u = ['B', 'KB', 'MB', 'GB'];
+  let i = 0, v = +n;
+  while (v >= 1024 && i < u.length - 1) { v /= 1024; i++; }
+  return (i ? v.toFixed(i > 1 ? 2 : 1) : v) + ' ' + u[i];
+}
+function esc(s) { return String(s == null ? '' : s).replace(/[&<>"]/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'}[c])); }
+</script>
+</body>
+</html>

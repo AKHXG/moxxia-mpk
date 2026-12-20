@@ -185,6 +185,14 @@ gcc -O2 -Icore -o mpkbuild tools/mpkbuild.c core/*.c -lm -lpthread
 
 - **电脑端（Linux/macOS/WSL）。** 同一个引擎编成单文件静态可执行 `mpk`：`mpk pack <pdf|目录> --outdir <目录> --guarantee 10`，另有 `verify` / `info` / `pages` 和一个 `批量压缩.sh` 包装脚本。
 
+## 11. 桌面应用（5.0）
+
+`desk/` 编出 `mpk-app`：单文件自包含程序，自带界面（不引 UI 框架），在 `127.0.0.1` 上起服务并用
+Chromium 的 `--app` 模式打开，看起来就是一个普通桌面应用窗口。三个页签：**压缩**（选目录 → 选输出目录 →
+批量出 `.mpk`，页级实时进度）、**查看**（打开 `.mpk`，缩略图网格 + 大图 + 方向键翻页，页面直接取容器里的
+原始 JPEG 字节）、**Aster 包**（只读解析 `ASPA .asp` / `ASEPKG1 .ase` / `AUP1 .aup` / `.xn`：名称标题、
+版本、分类、包体长度、实算 CRC32 比对、EX3 指纹、偏移长度自洽性）。不重打包、不改字节。
+
 ## 10. 许可
 
 MIT —— 见 [LICENSE](LICENSE)。
