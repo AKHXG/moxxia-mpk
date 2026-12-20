@@ -256,3 +256,16 @@ CRC32, EX3 fingerprint, layout sanity). Nothing is repacked or rewritten.
 ## 10. License
 
 MIT — see [LICENSE](LICENSE).
+
+- **4.23 no more whole-file memory.** The container writer used to slurp the source, so a few hundred MB
+  already hurt and a multi-GB video got the process killed. Writing is now **streamed in 1 MB chunks**
+  (SHA-256 computed incrementally), the per-page CRC read-back and the full-file SHA / `verify --level 4`
+  are chunked too, and video probing only maps the header and indexes with `mmap`. Measured on a 1.4 GB
+  MP4 pass-through: 21.7 s with a **1.9 MB peak RSS** (1.4 GB before), `verify --level 4` dropped from
+  1425 MB to **2 MB**, `cmp` byte-identical. `mpk vextract` streams as well, so exporting a 1.4 GB
+  container no longer mallocs it whole.
+- **Progress and cancel during pass-through.** The kernel reports a percentage every 1 MB: the app's video
+  row shows `(42%)`, the CLI refreshes one line, and "stop" aborts at the next 1 MB boundary (the partial
+  container is discarded).
+- **MJPEG cap.** Frame-table parsing still needs the whole file, so MJPEG inputs above 512 MB now refuse
+  with "use lossless pass-through" instead of being OOM-killed on a phone.

@@ -292,6 +292,18 @@ static int cmd_vinfo(int argc, char **argv) {
     return 0;
 }
 
+/* 直通 / 逐帧重编码时的终端进度：同一行刷新百分比，不刷屏 */
+static int cli_vprog(int cur, int total, void *ud) {
+    int quiet = ud ? *(int *)ud : 0;
+    if (!quiet && total > 0) {
+        int pct = cur * 100 / total;
+        fprintf(stderr, "\r  %3d%% ", pct);
+        if (cur >= total) fprintf(stderr, "\r       \r");
+        fflush(stderr);
+    }
+    return 1;
+}
+
 static int cmd_vpack(int argc, char **argv) {
     if (argc < 3) { fprintf(stderr, "用法: mpk vpack <video> [输出.mpk] [--lossless] [--preset vmaxq|maxq|balanced] [--max-dim N] [--quality Q] [--chroma 420|444]\n"); return 64; }
     const char *in = argv[2], *out = NULL;
@@ -324,7 +336,7 @@ static int cmd_vpack(int argc, char **argv) {
     mpk_stats st; memset(&st, 0, sizeof st);
     char rep[512] = {0};
     double t0 = (double)clock() / CLOCKS_PER_SEC;
-    int rc = mpk_vpack(in, out, &pr, lossless, &st, rep, sizeof rep, NULL, NULL);
+    int rc = mpk_vpack(in, out, &pr, lossless, &st, rep, sizeof rep, cli_vprog, &quiet);
     double dt = (double)clock() / CLOCKS_PER_SEC - t0;
     if (rc) { fprintf(stderr, "[失败] %s\n        %s\n", in, rep); return 1; }
     struct stat s1, s2;
@@ -343,15 +355,12 @@ static int cmd_vpack(int argc, char **argv) {
 
 static int cmd_vextract(int argc, char **argv) {
     if (argc < 4) { fprintf(stderr, "用法: mpk vextract <video.mpk> <输出文件>\n"); return 64; }
-    void *d = NULL; uint64_t len = 0;
-    if (mpk_read_page(argv[2], 0, &d, &len, NULL, NULL, NULL, NULL, NULL, NULL)) {
-        fprintf(stderr, "读不出来（不是直通式视频容器？）\n"); return 1;
+    uint64_t len = 0;
+    int rc = mpk_extract_page_file(argv[2], 0, argv[3], &len);
+    if (rc) {
+        fprintf(stderr, "导出失败（rc=%d，不是直通式视频容器？）\n", rc);
+        return 1;
     }
-    FILE *f = fopen(argv[3], "wb");
-    if (!f) { mpk_free(d); fprintf(stderr, "写不了 %s\n", argv[3]); return 1; }
-    fwrite(d, 1, (size_t)len, f);
-    fclose(f);
-    mpk_free(d);
     printf("已导出 %s（%llu 字节，与原文件逐字节一致）\n", argv[3], (unsigned long long)len);
     return 0;
 }
@@ -368,7 +377,7 @@ static int cmd_vcmp(int argc, char **argv) {
 
 int main(int argc, char **argv) {
     if (argc < 2 || !strcmp(argv[1], "help") || !strcmp(argv[1], "--help") || !strcmp(argv[1], "-h")) {
-        printf("墨匣 MPK 命令行 4.14（纯 C 零依赖，Linux / macOS / Windows-MSYS）\n"
+        printf("墨匣 MPK 命令行 4.23（纯 C 零依赖，Linux / macOS / Windows-MSYS）\n"
                "\n"
                "用法：\n"
                "  mpk pack <输入.pdf|目录> [输出.mpk|输出目录] [选项]\n"

@@ -63,6 +63,11 @@ typedef struct mpk_writer mpk_writer;
 int  mpk_writer_begin(mpk_writer **w, const char *path, const char *src_name,
                       uint64_t src_size, uint32_t flags, uint32_t page_count);
 int  mpk_writer_put(mpk_writer *w, const mpk_entry *e);
+/* 把外部文件的 [off, off+len) 原样写进容器（分块读，内存恒定；用于大文件直通） */
+int  mpk_writer_put_file(mpk_writer *w, const mpk_entry *e, const char *path, uint64_t off, uint64_t len);
+/* 直通写大文件时的进度回调（百分比 0~100，每变化 1% 调一次） */
+typedef int  (*mpk_writer_prog_fn)(uint32_t pct, void *ud);   /* 返回 0 表示用户取消 */
+void mpk_writer_set_progress(mpk_writer *w, mpk_writer_prog_fn fn, void *ud);
 int  mpk_writer_end(mpk_writer *w, mpk_stats *st);
 /* 视频容器：帧率写进头部的 reserved 字段（×1000），读取时原样取回 */
 void mpk_writer_set_fps_milli(mpk_writer *w, uint32_t milli);

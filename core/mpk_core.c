@@ -77,6 +77,8 @@ struct mpk_writer {
     uint32_t hcap;
     uint32_t dedup;
     uint32_t fps_milli;
+    mpk_writer_prog_fn prog;
+    void *prog_ud;
     int err;
 };
 
@@ -188,6 +190,85 @@ int mpk_writer_put(mpk_writer *w, const mpk_entry *e) {
     return 0;
 }
 
+/* 把一个外部文件的 [off, off+len) 原样写进容器：分块 1MB 读，SHA-256 增量算，内存恒定。
+   用于视频零误差直通（几 GB 的文件也能压，不至于 malloc 整个文件）。不参与去重。 */
+int mpk_writer_put_file(mpk_writer *w, const mpk_entry *e, const char *path, uint64_t off, uint64_t len) {
+    if (!w || !e) return -1;
+    if (w->err) return w->err;
+    if (w->n >= w->cap) {
+        uint32_t nc = w->cap ? w->cap * 2 : 8;
+        mpk_entry *ne = (mpk_entry *)realloc(w->ents, (size_t)nc * sizeof(mpk_entry));
+        if (!ne) return w->err = -3;
+        w->ents = ne;
+        uint64_t *no = (uint64_t *)realloc(w->offs, (size_t)nc * sizeof(uint64_t));
+        if (!no) return w->err = -3;
+        w->offs = no;
+        uint64_t *nb = (uint64_t *)realloc(w->blen, (size_t)nc * sizeof(uint64_t));
+        if (!nb) return w->err = -3;
+        w->blen = nb;
+        uint32_t *nu2 = (uint32_t *)realloc(w->uidx, (size_t)nc * sizeof(uint32_t));
+        if (!nu2) return w->err = -3;
+        w->uidx = nu2;
+        uint8_t (*nh)[32] = (uint8_t (*)[32])realloc(w->hashes, (size_t)nc * 32);
+        if (!nh) return w->err = -3;
+        w->hashes = nh;
+        uint32_t *nn = (uint32_t *)realloc(w->next, (size_t)nc * sizeof(uint32_t));
+        if (!nn) return w->err = -3;
+        w->next = nn;
+        w->cap = nc;
+    }
+    FILE *src = fopen(path, "rb");
+    if (!src) return w->err = -2;
+    if (fseek(src, (long)off, SEEK_SET)) { fclose(src); return w->err = -2; }
+    if (w->pos & 15ull) {
+        uint8_t z[16] = {0};
+        uint64_t pad = 16 - (w->pos & 15ull);
+        if (write_all(w->f, z, (size_t)pad)) { fclose(src); return w->err = -2; }
+        w->pos += pad;
+    }
+    uint32_t i = w->n;
+    w->offs[i] = w->pos;
+    w->ents[i] = *e;
+    w->ents[i].data = NULL;
+    w->ents[i].len = len;
+    w->blen[i] = len;
+    w->uidx[i] = i;
+
+    uint8_t shactx[SHA_CTX_BYTES];
+    mpk_sha256_init(shactx);
+    const size_t CH = 1u << 20;
+    uint8_t *buf = (uint8_t *)malloc(CH);
+    if (!buf) { fclose(src); return w->err = -3; }
+    uint64_t left = len, done = 0;
+    uint32_t lastpct = 400;
+    while (left) {
+        size_t want = left < CH ? (size_t)left : CH;
+        if (fread(buf, 1, want, src) != want) { free(buf); fclose(src); return w->err = -2; }
+        mpk_sha256_update(shactx, buf, want);
+        if (write_all(w->f, buf, want)) { free(buf); fclose(src); return w->err = -2; }
+        w->pos += want;
+        left -= want;
+        done += want;
+        if (w->prog && len) {
+            uint32_t pct = (uint32_t)(done * 100ull / len);
+            if (pct != lastpct) {
+                lastpct = pct;
+                if (!w->prog(pct, w->prog_ud)) { free(buf); fclose(src); return w->err = -4; }
+            }
+        }
+    }
+    free(buf);
+    fclose(src);
+    mpk_sha256_final(shactx, w->hashes[i]);
+    w->n++;
+    return 0;
+}
+
+void mpk_writer_set_progress(mpk_writer *w, mpk_writer_prog_fn fn, void *ud) {
+    if (!w) return;
+    w->prog = fn; w->prog_ud = ud;
+}
+
 int mpk_writer_end(mpk_writer *w, mpk_stats *st) {
     if (!w) return -1;
     if (w->err) { int e = w->err; mpk_writer_abort(w); return e; }
@@ -215,16 +296,25 @@ int mpk_writer_end(mpk_writer *w, mpk_stats *st) {
         put32(p + 36, 0);
         if (w->entry_size == ENTRY_SHA) memcpy(p + 40, w->hashes[i], 32);
     }
-    /* 逐页 CRC：读回数据块 */
-    for (uint32_t i = 0; i < n; i++) {
-        uint8_t *p = idx + 16 + (uint64_t)w->entry_size * i;
-        if (w->ents[i].len == 0) { put32(p + 32, mpk_crc32(0, "", 0)); continue; }
-        uint8_t *buf = (uint8_t *)malloc((size_t)w->ents[i].len);
+    /* 逐页 CRC：分块读回（大文件不再整块 malloc，几 GB 的直通视频也不会顶爆内存） */
+    {
+        const size_t CH = 1u << 20;
+        uint8_t *buf = (uint8_t *)malloc(CH);
         if (!buf) { free(idx); mpk_writer_abort(w); return -3; }
-        if (fseek(w->f, (long)w->offs[i], SEEK_SET) || fread(buf, 1, (size_t)w->ents[i].len, w->f) != w->ents[i].len) {
-            free(buf); free(idx); mpk_writer_abort(w); return -2;
+        for (uint32_t i = 0; i < n; i++) {
+            uint8_t *p = idx + 16 + (uint64_t)w->entry_size * i;
+            if (w->ents[i].len == 0) { put32(p + 32, mpk_crc32(0, "", 0)); continue; }
+            if (fseek(w->f, (long)w->offs[i], SEEK_SET)) { free(buf); free(idx); mpk_writer_abort(w); return -2; }
+            uint32_t crc = 0;
+            uint64_t left = w->ents[i].len;
+            while (left) {
+                size_t want = left < CH ? (size_t)left : CH;
+                if (fread(buf, 1, want, w->f) != want) { free(buf); free(idx); mpk_writer_abort(w); return -2; }
+                crc = mpk_crc32(crc, buf, want);
+                left -= want;
+            }
+            put32(p + 32, crc);
         }
-        put32(p + 32, mpk_crc32(0, buf, (size_t)w->ents[i].len));
         free(buf);
     }
     if (fseek(w->f, (long)index_off, SEEK_SET) || write_all(w->f, idx, (size_t)index_len)) {
@@ -613,26 +703,42 @@ int mpk_verify(const char *path, int level, char *rep, size_t cap) {
         if (level >= 3) {
             uint64_t checked = 0, bytes = 0;
             uint8_t *blob = NULL;
-            for (uint32_t i = 0; i < pc; i++) {
-                uint8_t *p = idx + 16 + (uint64_t)esz * i;
-                uint64_t boff = get64(p + 16), blen = get64(p + 24);
-                uint32_t crc = get32(p + 32);
-                if (boff + blen > hi.payload_len) { SAY("FAIL 第 %u 页越界\n", i); bad++; continue; }
-                blob = (uint8_t *)realloc(blob, (size_t)blen + 1);
-                if (!blob) { free(idx); fclose(f); return -3; }
-                if (fseek(f, (long)(hi.payload_off + boff), SEEK_SET) || fread(blob, 1, (size_t)blen, f) != blen) {
-                    SAY("FAIL 第 %u 页读取\n", i); bad++; continue;
+            {
+                /* 分块校验：几 GB 的页也不再整块 malloc（手机校验大视频不会 OOM） */
+                const size_t CH = 1u << 20;
+                uint8_t *buf = (uint8_t *)malloc(CH);
+                if (!buf) { free(idx); fclose(f); return -3; }
+                for (uint32_t i = 0; i < pc; i++) {
+                    uint8_t *p = idx + 16 + (uint64_t)esz * i;
+                    uint64_t boff = get64(p + 16), blen = get64(p + 24);
+                    uint32_t crc = get32(p + 32);
+                    if (boff + blen > hi.payload_len) { SAY("FAIL 第 %u 页越界\n", i); bad++; continue; }
+                    if (fseek(f, (long)(hi.payload_off + boff), SEEK_SET)) { SAY("FAIL 第 %u 页读取\n", i); bad++; continue; }
+                    uint32_t c = 0;
+                    void *ctxp = NULL;
+                    if (level >= 4 && esz == ENTRY_SHA) { ctxp = malloc(SHA_CTX_BYTES); if (ctxp) mpk_sha256_init(ctxp); }
+                    uint64_t left = blen;
+                    int ioerr = 0;
+                    while (left) {
+                        size_t want = left < CH ? (size_t)left : CH;
+                        if (fread(buf, 1, want, f) != want) { ioerr = 1; break; }
+                        c = mpk_crc32(c, buf, want);
+                        if (ctxp) mpk_sha256_update(ctxp, buf, want);
+                        left -= want;
+                    }
+                    if (ioerr) { if (ctxp) free(ctxp); SAY("FAIL 第 %u 页读取\n", i); bad++; continue; }
+                    if (c != crc) { SAY("FAIL 第 %u 页 CRC32\n", i); bad++; }
+                    else checked++;
+                    bytes += blen;
+                    if (ctxp) {
+                        uint8_t sh[32];
+                        mpk_sha256_final(ctxp, sh);
+                        free(ctxp);
+                        if (memcmp(sh, p + 40, 32) != 0) { SAY("FAIL 第 %u 页 SHA-256\n", i); bad++; }
+                    }
                 }
-                if (mpk_crc32(0, blob, (size_t)blen) != crc) { SAY("FAIL 第 %u 页 CRC32\n", i); bad++; }
-                else checked++;
-                bytes += blen;
-                if (level >= 4 && esz == ENTRY_SHA) {
-                    uint8_t s[32];
-                    mpk_sha256(blob, (size_t)blen, s);
-                    if (memcmp(s, p + 40, 32) != 0) { SAY("FAIL 第 %u 页 SHA-256\n", i); bad++; }
-                }
+                free(buf);
             }
-            free(blob);
             SAY("%s 逐页 CRC32 校验：%llu/%u 页，%llu 字节\n", bad ? "FAIL" : "OK  ",
                 (unsigned long long)checked, pc, (unsigned long long)bytes);
         }
@@ -669,6 +775,58 @@ int mpk_verify(const char *path, int level, char *rep, size_t cap) {
     fclose(f);
     SAY(bad ? "结果：%d 项失败\n" : "结果：全部通过\n", bad);
     return bad;
+}
+
+/* 流式导出单页到文件：几 GB 的直通视频导出时内存恒定 */
+int mpk_extract_page_file(const char *path, uint32_t idx, const char *out, uint64_t *len_out) {
+    FILE *f = fopen(path, "rb");
+    if (!f) return -11;
+    hdrinfo hi;
+    if (read_hdr(f, &hi)) { fclose(f); return -1; }
+    if (idx >= hi.page_count) { fclose(f); return -5; }
+    uint32_t esz = (hi.flags & MPK_FLAG_PAGE_SHA) ? ENTRY_SHA : ENTRY_BASE;
+    uint8_t ent[ENTRY_SHA];
+    if (read_entry(f, &hi, idx, ent, esz, 0)) { fclose(f); return -2; }
+    uint64_t boff = get64(ent + 16), blen = get64(ent + 24);
+    uint32_t crc = get32(ent + 32);
+    if (boff + blen > hi.payload_len) { fclose(f); return -6; }
+    const size_t CH = 1u << 20;
+    uint8_t *buf = (uint8_t *)malloc(CH);
+    FILE *o = NULL;
+    int pass, rc = 0;
+    for (pass = 0; pass < 2; pass++) {
+        if (!buf) { rc = -3; break; }
+        o = fopen(out, "wb");
+        if (!o) { rc = -12; break; }
+        if (fseek(f, (long)(hi.payload_off + boff), SEEK_SET)) { rc = -2; break; }
+        uint32_t c = 0; uint64_t left = blen; rc = 0;
+        while (left) {
+            size_t want = left < CH ? (size_t)left : CH;
+            if (fread(buf, 1, want, f) != want) { rc = -2; break; }
+            if (fwrite(buf, 1, want, o) != want) { rc = -12; break; }
+            c = mpk_crc32(c, buf, want);
+            left -= want;
+        }
+        fclose(o); o = NULL;
+        if (rc) break;
+        if (crc && c != crc) {
+            /* 索引项被改坏：改用备份索引重试一次 */
+            if (pass == 0 && hi.bak_off) {
+                uint8_t ent2[ENTRY_SHA];
+                if (read_entry(f, &hi, idx, ent2, esz, 1) == 0) {
+                    uint64_t bo2 = get64(ent2 + 16), bl2 = get64(ent2 + 24);
+                    if (bo2 + bl2 <= hi.payload_len) { boff = bo2; blen = bl2; crc = get32(ent2 + 32); continue; }
+                }
+            }
+            rc = -7;
+        }
+        break;
+    }
+    if (o) fclose(o);
+    free(buf);
+    fclose(f);
+    if (!rc && len_out) *len_out = blen;
+    return rc;
 }
 
 int mpk_page_rgb(const char *path, int idx, mpk_img *out) {

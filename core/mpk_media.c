@@ -7,6 +7,8 @@
 #include <string.h>
 #include <math.h>
 #include <sys/stat.h>
+#include <sys/mman.h>
+#include <fcntl.h>
 #include <unistd.h>
 #include <pthread.h>
 
@@ -16,6 +18,20 @@ static uint64_t rb64(const uint8_t *p) { return ((uint64_t)rb32(p) << 32) | rb32
 static uint16_t rb16(const uint8_t *p) { return (uint16_t)(((uint16_t)p[0] << 8) | p[1]); }
 
 /* ---------------- 整文件读入（视频通常几百 MB 内，读不通就走流式失败） ---------------- */
+/* 只映射不复制：探测大文件时不会把整块读进内存（RSS 只涨碰过的页） */
+static uint8_t *map_file(const char *path, size_t *len) {
+    int fd = open(path, O_RDONLY);
+    if (fd < 0) return NULL;
+    struct stat st;
+    if (fstat(fd, &st) || st.st_size <= 0) { close(fd); return NULL; }
+    void *m = mmap(NULL, (size_t)st.st_size, PROT_READ, MAP_PRIVATE, fd, 0);
+    close(fd);
+    if (m == MAP_FAILED) return NULL;
+    *len = (size_t)st.st_size;
+    return (uint8_t *)m;
+}
+static void unmap_file(uint8_t *p, size_t len) { if (p) munmap(p, len); }
+
 static uint8_t *slurp(const char *path, size_t *len) {
     FILE *f = fopen(path, "rb");
     if (!f) return NULL;
@@ -335,7 +351,7 @@ int mpk_video_probe(const char *path, mpk_video_info *vi, char *err, size_t cap)
     if (err && cap) err[0] = 0;
     memset(vi, 0, sizeof *vi);
     size_t len = 0;
-    uint8_t *b = slurp(path, &len);
+    uint8_t *b = map_file(path, &len);
     if (!b) { snprintf(err, cap, "打不开文件"); return -11; }
     vi->file_bytes = len;
     int rc = -1;
@@ -381,7 +397,7 @@ int mpk_video_probe(const char *path, mpk_video_info *vi, char *err, size_t cap)
     } else {
         snprintf(err, cap, "只认 AVI / MP4(MOV)");
     }
-    free(b);
+    unmap_file(b, len);
     return rc;
 }
 
@@ -395,28 +411,36 @@ static int v_tick(vprog *p) {
 }
 
 /* 零误差直通：整个文件当作一个块塞进容器（原样，能原样导出） */
+static int whole_prog(uint32_t pct, void *ud) {
+    /* ud = 小结构：回调 + 用户指针，把直通百分比喂给界面；用户点停止时返回 0 立刻收手 */
+    struct { mpk_progress_fn cb; void *u; } *pp = (void *)ud;
+    return pp->cb ? pp->cb((int)pct, 100, pp->u) : 1;
+}
+
 static int pack_whole(const char *path, const char *out, const mpk_video_info *vi,
                       mpk_stats *st, char *rep, size_t cap, mpk_progress_fn cb, void *ud) {
-    size_t len = 0;
-    uint8_t *b = slurp(path, &len);
-    if (!b) { snprintf(rep, cap, "打不开文件"); return -11; }
+    /* 不再把整个视频读进内存：分块 1MB 流式写入，几 GB 的文件也能直通 */
+    struct stat s0;
+    if (stat(path, &s0)) { snprintf(rep, cap, "打不开文件"); return -11; }
     const char *name = strrchr(path, '/');
     name = name ? name + 1 : path;
     mpk_writer *w = NULL;
     uint32_t flags = MPK_FLAG_PAGE_SHA | MPK_FLAG_VIDEO;
-    if (mpk_writer_begin(&w, out, name, len, flags, 1)) { free(b); return -12; }
+    if (mpk_writer_begin(&w, out, name, (size_t)s0.st_size, flags, 1)) return -12;
     mpk_writer_set_fps_milli(w, (uint32_t)(vi->fps * 1000.0 + 0.5));
     mpk_entry e; memset(&e, 0, sizeof e);
     e.page_id = 0;
     e.width = (uint32_t)vi->w; e.height = (uint32_t)vi->h;
     e.codec = MPK_CODEC_RAW; e.cs = MPK_CS_RGB;
-    e.data = b; e.len = len;
-    int rc = mpk_writer_put(w, &e);
+    e.len = (uint64_t)s0.st_size;
+    struct { mpk_progress_fn cb; void *u; } pp = { cb, ud };
+    if (cb) mpk_writer_set_progress(w, whole_prog, &pp);
+    int rc = mpk_writer_put_file(w, &e, path, 0, (uint64_t)s0.st_size);
     if (!rc) rc = mpk_writer_end(w, st);
     else mpk_writer_abort(w);
-    free(b);
-    if (rc) { snprintf(rep, cap, "写容器失败"); return -12; }
-    if (cb) cb(1, 1, ud);
+    if (rc == -4) { snprintf(rep, cap, "已取消"); return -4; }
+    if (rc) { snprintf(rep, cap, "写容器失败（检查剩余空间）"); return -12; }
+    if (cb) cb(100, 100, ud);
     snprintf(rep, cap, "无损直通（%s，%.0f fps）", vi->mjpeg ? "MJPEG" : vi->vcodec, vi->fps);
     return 0;
 }
@@ -553,6 +577,11 @@ static int pack_mjpeg(const char *path, const char *out, const mpk_video_info *v
     if (!b) { snprintf(rep, cap, "打不开文件"); return -11; }
     fr_t *fr = NULL; uint32_t nfr = 0;
     int ok = 0;
+    if (len > (size_t)512 * 1024 * 1024) {
+        free(b);
+        snprintf(rep, cap, "MJPEG 视频超过 512MB，逐帧重编码要整块读帧表；建议选「无损（零误差）」直通");
+        return -10;
+    }
     if (!strcmp(vi->kind, "AVI")) {
         avi_t a;
         if (avi_parse(b, len, &a, rep, cap) == 0) { fr = a.fr; nfr = a.n; ok = 1; }
