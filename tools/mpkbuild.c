@@ -115,8 +115,11 @@ static int cmd_pack(int argc, char **argv) {
             else if (!strcmp(argv[i], "economy")) mpk_preset_economy(&pr);
             else if (!strcmp(argv[i], "extreme2")) mpk_preset_extreme2(&pr);
             else if (!strcmp(argv[i], "bone")) mpk_preset_bone(&pr);
+            else if (!strcmp(argv[i], "lossless")) mpk_preset_lossless(&pr);
+            else if (!strcmp(argv[i], "maxq")) mpk_preset_maxq(&pr);
             else mpk_preset_balanced(&pr);
-        } else if (!strcmp(argv[i], "--max-dim") && i + 1 < argc) pr.max_dim = atoi(argv[++i]);
+        }
+        else if (!strcmp(argv[i], "--max-dim") && i + 1 < argc) pr.max_dim = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--quality") && i + 1 < argc) pr.quality = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--gray") && i + 1 < argc) {
             const char *g = argv[++i];
@@ -127,6 +130,13 @@ static int cmd_pack(int argc, char **argv) {
         else if (!strcmp(argv[i], "--target-mb") && i + 1 < argc) target_mb = atof(argv[++i]);
         else if (!strcmp(argv[i], "--target-ratio") && i + 1 < argc) target_ratio = atof(argv[++i]);
         else if (!strcmp(argv[i], "--guarantee") && i + 1 < argc) guarantee = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--lossless")) { pr.lossless = 1; }
+        else if (!strcmp(argv[i], "--min-psnr") && i + 1 < argc) pr.min_psnr = atof(argv[++i]);
+        else if (!strcmp(argv[i], "--no-guard-fallback")) pr.passthrough_fallback = 0;
+        else if (!strcmp(argv[i], "--chroma")) {
+            const char *v = (i + 1 < argc) ? argv[++i] : "420";
+            pr.subsample = (!strcmp(v, "444") || !strcmp(v, "4:4:4")) ? 0 : 1;
+        }
         else if (!strcmp(argv[i], "--quiet")) quiet = 1;
         else if (!in) in = argv[i];
         else if (!out) out = argv[i];
@@ -278,6 +288,9 @@ int main(int argc, char **argv) {
                "  --target-ratio 9      压到原体积 9%%\n"
                "  --target-mb 7         压到目标总体积（约 7MB）\n"
                "  --max-dim N           最长边像素上限（默认按预设）\n"
+                        "  --lossless            无损：原图 JPEG 一位不改（零误差，体积基本不降）\n"
+                        "  --chroma 420|444      色度：420 体积小 / 444 颜色不渗色\n"
+                        "  --min-psnr N          画质守卫：单页低于 N dB 自动提质量，仍不够改直通原图\n"
                "  --quality Q           JPEG 质量 1-100\n"
                "  --gray auto|on|off    黑白页灰度化（扫描漫画默认 auto）\n"
                "  --preset balanced|high|extreme|ultra\n"

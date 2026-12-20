@@ -240,9 +240,28 @@ static void send_page(int fd, const char *rawpath, const char *rawi) {
         send_str(fd, 404, "text/plain; charset=utf-8", "没有这一页");
         return;
     }
-    const char *ct = codec == MPK_CODEC_JPEG ? "image/jpeg" : "application/octet-stream";
-    send_mem(fd, 200, ct, data, (size_t)len);
+    if (codec == MPK_CODEC_JPEG) {
+        send_mem(fd, 200, "image/jpeg", data, (size_t)len);
+        mpk_free(data);
+        return;
+    }
     mpk_free(data);
+    /* 无损档存的是原始像素（zlib），这里解成 BMP 给浏览器 */
+    mpk_img im; memset(&im, 0, sizeof im);
+    if (mpk_page_rgb(path, idx, &im)) { send_str(fd, 415, "text/plain; charset=utf-8", "这一页解不开"); return; }
+    size_t sz = 54 + (size_t)im.w * im.h * 3;
+    uint8_t *b = malloc(sz);
+    if (!b) { mpk_img_free(&im); send_str(fd, 500, "text/plain", "内存不足"); return; }
+    memset(b, 0, 54);
+    b[0] = 'B'; b[1] = 'M';
+    uint32_t fsz = (uint32_t)sz, off = 54, ih = 40; int32_t ww = im.w, hh = -im.h;
+    uint16_t one = 1, bpp = 24;
+    memcpy(b + 2, &fsz, 4); memcpy(b + 10, &off, 4); memcpy(b + 14, &ih, 4);
+    memcpy(b + 18, &ww, 4); memcpy(b + 22, &hh, 4); memcpy(b + 26, &one, 2); memcpy(b + 28, &bpp, 2);
+    memcpy(b + 54, im.pix, (size_t)im.w * im.h * 3);
+    send_mem(fd, 200, "image/bmp", b, sz);
+    free(b);
+    mpk_img_free(&im);
 }
 
 /* ---------------- Aster 包 / 文本 ---------------- */
@@ -291,7 +310,7 @@ typedef struct {
     char src[2048], out[2048];
     int mode;          /* 0=至少N倍 1=目标体积MB 2=目标百分比 3=指定画质档 */
     double ratio, target_mb, pct;
-    int dim, quality, gray, threads, sharp, smask;
+    int dim, quality, gray, threads, sharp, smask, chroma;
 } pcfg;
 
 static void mkdirs(const char *p) {
@@ -407,9 +426,19 @@ static void *worker(void *ud) {
         if (c->mode == 0) rc = mpk_pack_pdf_guaranteed(list[i], out, (int)(c->ratio < 2 ? 10 : c->ratio), c->gray, 1, 1, &st, rep, sizeof rep, pack_progress, NULL);
         else if (c->mode == 1) rc = mpk_pack_pdf_target(list[i], out, (uint64_t)(c->target_mb * 1048576.0), c->gray, 1, 1, &st, rep, sizeof rep, pack_progress, NULL);
         else if (c->mode == 2) rc = mpk_pack_pdf_guaranteed(list[i], out, (int)(100.0 / (c->pct < 1 ? 10 : c->pct)), c->gray, 1, 1, &st, rep, sizeof rep, pack_progress, NULL);
+        else if (c->mode == 4) {
+            mpk_preset pr; mpk_preset_maxq(&pr);
+            pr.gray = c->gray; pr.subsample = c->chroma ? 0 : c->chroma;   /* 0 也是 4:4:4 */
+            rc = mpk_pack_pdf(list[i], out, &pr, &st, rep, sizeof rep, pack_progress, NULL);
+        }
+        else if (c->mode == 5) {
+            mpk_preset pr; mpk_preset_lossless(&pr);
+            rc = mpk_pack_pdf(list[i], out, &pr, &st, rep, sizeof rep, pack_progress, NULL);
+        }
         else {
             mpk_preset pr; mpk_preset_balanced(&pr);
             pr.max_dim = c->dim; pr.quality = c->quality; pr.gray = c->gray;
+            pr.subsample = c->chroma ? 0 : 1;
             rc = mpk_pack_pdf(list[i], out, &pr, &st, rep, sizeof rep, pack_progress, NULL);
         }
         r.sec = (double)clock() / CLOCKS_PER_SEC - t0;
@@ -489,6 +518,7 @@ static void api_pack_start(int fd, const char *body) {
     c->threads = jnum(body, "threads", 0);
     c->sharp = jnum(body, "sharp", 1);
     c->smask = jnum(body, "smask", 1);
+    c->chroma = jnum(body, "chroma444", 0);
     if (!c->src[0] || !c->out[0]) {
         send_str(fd, 200, "application/json; charset=utf-8", "{\"ok\":false,\"err\":\"源目录和输出目录都要选\"}");
         free(c);

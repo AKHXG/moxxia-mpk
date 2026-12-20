@@ -3,6 +3,13 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "mpk_jpeg.h"
+#include "mpk_inflate.h"
+
+/* 把一页解成 RGB。JPEG 页走 JPEG 解码；DEFLATE 页（无损直通）先 inflate 再展开。
+   返回 0 成功；负值失败。 */
+int mpk_page_rgb(const char *path, int idx, mpk_img *out);
+
 
 /* 增量 SHA 接口（mpk_hash.c 导出） */
 void mpk_sha256_init(void *ctx);
@@ -635,4 +642,37 @@ int mpk_verify(const char *path, int level, char *rep, size_t cap) {
     fclose(f);
     SAY(bad ? "结果：%d 项失败\n" : "结果：全部通过\n", bad);
     return bad;
+}
+
+int mpk_page_rgb(const char *path, int idx, mpk_img *out) {
+    if (!out) return -1;
+    memset(out, 0, sizeof *out);
+    void *data = NULL; uint64_t len = 0; uint32_t w = 0, h = 0; uint8_t codec = 0, cs = 0;
+    uint16_t dpi = 0; uint32_t pid = 0;
+    if (mpk_read_page(path, idx, &data, &len, &w, &h, &codec, &cs, &dpi, &pid)) return -1;
+    if (codec == MPK_CODEC_JPEG) {
+        int rc = mpk_jpeg_decode(data, len, out);
+        mpk_free(data);
+        return rc;
+    }
+    if (codec == MPK_CODEC_DEFLATE) {
+        int nc = (cs == MPK_CS_RGB) ? 3 : 1;
+        uint8_t *raw = NULL; size_t rlen = 0;
+        int rc = mpk_inflate(data, (size_t)len, &raw, &rlen, 1);
+        mpk_free(data);
+        if (rc) return -1;
+        if (rlen < (size_t)w * h * nc) { free(raw); return -1; }
+        out->w = (int)w; out->h = (int)h;
+        out->pix = (uint8_t *)malloc((size_t)w * h * 3);
+        if (!out->pix) { free(raw); return -3; }
+        if (nc == 3) memcpy(out->pix, raw, (size_t)w * h * 3);
+        else for (size_t i = 0, n = (size_t)w * h; i < n; i++) {
+            uint8_t v = raw[i];
+            out->pix[i * 3] = out->pix[i * 3 + 1] = out->pix[i * 3 + 2] = v;
+        }
+        free(raw);
+        return 0;
+    }
+    mpk_free(data);
+    return -2;
 }

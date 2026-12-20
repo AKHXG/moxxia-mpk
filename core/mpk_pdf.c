@@ -1199,17 +1199,17 @@ static int decode_image_d(struct mpk_pdf *d, pobj *x, mpk_img *img, char *err, s
     return -2;
 }
 
-int mpk_pdf_page_image(mpk_pdf *d, int idx, mpk_img *img, char *err, size_t errcap) {
-    if (err && errcap) err[0] = 0;
+/* 找出本页面积最大的那张图（整页图），返回它的 XObject；找不到返回 NULL */
+static pobj *page_image_obj(mpk_pdf *d, int idx, char *err, size_t errcap) {
     pobj *res = NULL, *box = NULL;
     pobj *n = page_dict(d, idx, &res, &box);
-    if (!n) return -1;
+    if (!n) return NULL;
     pobj *contents = resolve(d, dict_get(d, n, "Contents"));
     uint8_t *cbuf = NULL; size_t clen = 0;
     int cbuf_malloc = 0;
-    if (!contents) return -1;
+    if (!contents) return NULL;
     if (contents->t == T_STREAM) {
-        if (stream_decode(d, contents, &cbuf, &clen, err, errcap)) return -1;
+        if (stream_decode(d, contents, &cbuf, &clen, err, errcap)) return NULL;
         cbuf_malloc = 1;
     } else if (contents->t == T_ARR) {
         size_t total = 0;
@@ -1225,7 +1225,7 @@ int mpk_pdf_page_image(mpk_pdf *d, int idx, mpk_img *img, char *err, size_t errc
         }
         clen = total;
     }
-    if (!cbuf) return -1;
+    if (!cbuf) return NULL;
     page_scan ps; memset(&ps, 0, sizeof ps);
     scan_content(d, res, cbuf, clen, &ps);
     int best = -1; double bc = 0;
@@ -1239,14 +1239,132 @@ int mpk_pdf_page_image(mpk_pdf *d, int idx, mpk_img *img, char *err, size_t errc
         free(ps.items);
         if (cbuf_malloc) free(cbuf);
         snprintf(err, errcap, "页面无位图");
-        return -1;
+        return NULL;
     }
     pobj *x = xobject_dict(d, res, ps.items[best].name);
     free(ps.items);
-    if (!x) { if (cbuf_malloc) free(cbuf); snprintf(err, errcap, "找不到图像对象"); return -1; }
-    int rc2 = decode_image(d, x, img, err, errcap);
     if (cbuf_malloc) free(cbuf);
-    return rc2;
+    if (!x) { snprintf(err, errcap, "找不到图像对象"); return NULL; }
+    return x;
+}
+
+int mpk_pdf_page_image(mpk_pdf *d, int idx, mpk_img *img, char *err, size_t errcap) {
+    if (err && errcap) err[0] = 0;
+    pobj *x = page_image_obj(d, idx, err, errcap);
+    if (!x) return -1;
+    return decode_image(d, x, img, err, errcap);
+}
+
+/* 蒙版是不是"全不透明"：是的话，合成到白底等于原图，直通依然零误差。
+   很多扫描/导出工具会写一张 255 的 SMask，白扔体积，正好顺手判定。 */
+static int smask_opaque(mpk_pdf *d, pobj *mask, int W, int H) {
+    if (!mask || mask->t != T_STREAM) return 0;
+    pobj *w = resolve(d, dict_get(d, mask, "Width"));
+    pobj *h = resolve(d, dict_get(d, mask, "Height"));
+    pobj *bpc = resolve(d, dict_get(d, mask, "BitsPerComponent"));
+    if (!w || !h) return 0;
+    if ((int)w->i != W || (int)h->i != H) return 0;
+    if (bpc && (int)bpc->i != 8) return 0;
+    uint8_t *b = NULL; size_t l = 0; char e[64] = {0};
+    if (stream_decode(d, mask, &b, &l, e, sizeof e)) return 0;
+    size_t n = (size_t)W * H;
+    int ok = (l >= n);
+    if (ok) for (size_t i = 0; i < n; i++) if (b[i] != 255) { ok = 0; break; }
+    free(b);
+    return ok;
+}
+
+/* 无损直通：把页面原图的码流原样交出去（一位都不改）。
+   支持两种源：
+     kind 0 = DCTDecode 的 JPEG 字节；
+     kind 1 = FlateDecode 的 zlib 流（8bit、无 predictor、RGB 或 Gray、无蒙版），
+              解出来就是原像素，所以也是零误差。
+   其它情况（渐进式/CMYK 蒙版/predictor/索引色…）返回 -2，交给重编码。 */
+int mpk_pdf_page_stream2(mpk_pdf *d, int idx, const uint8_t **buf, size_t *len,
+                         int *pw, int *ph, int *kind, int *ncomp, char *err, size_t errcap) {
+    if (err && errcap) err[0] = 0;
+    if (kind) *kind = 0;
+    pobj *x = page_image_obj(d, idx, err, errcap);
+    if (!x) return -1;
+    pobj *fl = resolve(d, dict_get(d, x, "Filter"));
+    if (fl && fl->t == T_ARR) {
+        if (fl->n != 1) { snprintf(err, errcap, "多层过滤器"); return -2; }
+        fl = resolve(d, fl->arr[0]);
+    }
+    if (resolve(d, dict_get(d, x, "Mask"))) { snprintf(err, errcap, "带色键蒙版"); return -2; }
+    pobj *sm = resolve(d, dict_get(d, x, "SMask"));
+    if (sm) {
+        pobj *ww = resolve(d, dict_get(d, x, "Width"));
+        pobj *hh = resolve(d, dict_get(d, x, "Height"));
+        if (!ww || !hh || !smask_opaque(d, sm, (int)ww->i, (int)hh->i)) {
+            snprintf(err, errcap, "带真透明蒙版"); return -2;
+        }
+    }
+    pobj *im = resolve(d, dict_get(d, x, "ImageMask"));
+    if (im && ((im->t == T_INT && im->i) || (im->t == T_BOOL && im->i))) {
+        snprintf(err, errcap, "是蒙版图"); return -2;
+    }
+    if (resolve(d, dict_get(d, x, "Decode"))) { snprintf(err, errcap, "带 /Decode 反相"); return -2; }
+    pobj *w = resolve(d, dict_get(d, x, "Width"));
+    pobj *h = resolve(d, dict_get(d, x, "Height"));
+    if (!w || !h) { snprintf(err, errcap, "图像无宽高"); return -2; }
+
+    if (name_is(fl, "DCTDecode")) {
+        mpk_img chk; memset(&chk, 0, sizeof chk);
+        if (mpk_jpeg_decode_max(x->data, x->dlen, 0, &chk)) {
+            snprintf(err, errcap, "原图 JPEG 我们解不了"); return -2;
+        }
+        int cw = chk.w, chh = chk.h;
+        mpk_img_free(&chk);
+        if (cw <= 0 || chh <= 0) { snprintf(err, errcap, "原图尺寸异常"); return -2; }
+        *buf = x->data; *len = x->dlen;
+        if (pw) *pw = cw;
+        if (ph) *ph = chh;
+        if (kind) *kind = 0;
+        if (ncomp) *ncomp = 3;
+        return 0;
+    }
+
+    if (name_is(fl, "FlateDecode") || !fl) {
+        /* 有 predictor 的流不能直接搬（要反预测），这里只接朴素流 */
+        pobj *dp = resolve(d, dict_get(d, x, "DecodeParms"));
+        if (dp && dp->t == T_DICT) {
+            pobj *pred = resolve(d, dict_get(d, dp, "Predictor"));
+            if (pred && pred->i > 1) { snprintf(err, errcap, "带 predictor"); return -2; }
+        }
+        pobj *bpc = resolve(d, dict_get(d, x, "BitsPerComponent"));
+        int bits = bpc ? (int)bpc->i : 8;
+        if (bits != 8) { snprintf(err, errcap, "位深 %d", bits); return -2; }
+        pobj *cs = resolve(d, dict_get(d, x, "ColorSpace"));
+        int nc = 0;
+        if (!cs || name_is(cs, "DeviceGray") || name_is(cs, "G")) nc = 1;
+        else if (name_is(cs, "DeviceRGB") || name_is(cs, "RGB")) nc = 3;
+        else if (cs->t == T_ARR && cs->n >= 2) {
+            pobj *t0 = resolve(d, cs->arr[0]);
+            if (name_is(t0, "ICCBased")) {
+                pobj *is = resolve(d, cs->arr[1]);
+                pobj *nn = resolve(d, dict_get(d, is, "N"));
+                if (nn && (nn->i == 1 || nn->i == 3)) nc = (int)nn->i;
+            } else if (name_is(t0, "CalRGB")) nc = 3;
+            else if (name_is(t0, "CalGray")) nc = 1;
+        }
+        if (!nc) { snprintf(err, errcap, "色彩空间非 RGB/灰度"); return -2; }
+        int W = (int)w->i, H = (int)h->i;
+        if (W <= 0 || H <= 0 || W > 40000 || H > 40000) { snprintf(err, errcap, "图像尺寸异常"); return -2; }
+        *buf = x->data; *len = x->dlen;
+        if (pw) *pw = W;
+        if (ph) *ph = H;
+        if (kind) *kind = 1;
+        if (ncomp) *ncomp = nc;
+        return 0;
+    }
+    snprintf(err, errcap, "不是 JPEG/Flate 原图");
+    return -2;
+}
+
+int mpk_pdf_page_stream(mpk_pdf *d, int idx, const uint8_t **buf, size_t *len,
+                        int *pw, int *ph, char *err, size_t errcap) {
+    return mpk_pdf_page_stream2(d, idx, buf, len, pw, ph, NULL, NULL, err, errcap);
 }
 
 void mpk_pdf_close(mpk_pdf *d) {

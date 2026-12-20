@@ -126,6 +126,8 @@ pre{background:rgba(255,255,255,.75);border:1px solid var(--line);border-radius:
             <option value="1">压到目标体积</option>
             <option value="2">压到原体积百分比</option>
             <option value="3">指定画质档</option>
+            <option value="4">原画质（原分辨率 · 4:4:4）</option>
+            <option value="5">无损（零误差 · 原样搬运）</option>
           </select>
         </div>
         <div id="o-ratio">
@@ -147,6 +149,10 @@ pre{background:rgba(255,255,255,.75);border:1px solid var(--line);border-radius:
         <div id="o-q" style="display:none">
           <label class="f">JPEG 质量</label>
           <select id="quality"><option>82</option><option>74</option><option selected>64</option><option>48</option><option>40</option></select>
+        </div>
+        <div>
+          <label class="f">色度</label>
+          <select id="chroma444"><option value="0">4:2:0（体积小）</option><option value="1">4:4:4（颜色不渗色）</option></select>
         </div>
         <div>
           <label class="f">黑白页</label>
@@ -242,6 +248,9 @@ $('#mode').onchange = () => {
   $('#o-ratio').style.display = m === '0' ? '' : 'none';
   $('#o-mb').style.display = m === '1' ? '' : 'none';
   $('#o-pct').style.display = m === '2' ? '' : 'none';
+  $('#o-q').style.display = m === '3' ? '' : 'none';
+  $('#o-mb').style.display = m === '1' ? '' : 'none';
+  $('#o-pct').style.display = m === '2' ? '' : 'none';
   $('#o-dim').style.display = m === '3' ? '' : 'none';
   $('#o-q').style.display = m === '3' ? '' : 'none';
 };
@@ -311,7 +320,8 @@ async function startPack() {
     src: SRC, out: OUT, mode: +$('#mode').value, ratio: +$('#ratio').value,
     targetMb: +$('#targetMb').value, pct: +$('#pct').value, dim: +$('#dim').value,
     quality: +$('#quality').value, gray: +$('#gray').value, smask: +$('#smask').value,
-    threads: +$('#threads').value, sharp: +$('#sharp').value
+    threads: +$('#threads').value, sharp: +$('#sharp').value,
+    chroma444: +$('#chroma444').value
   };
   const r = await fetch('/api/pack', {method: 'POST', body: JSON.stringify(body)}).then(r => r.json());
   if (!r.ok) { alert(r.err || '起不来'); return; }

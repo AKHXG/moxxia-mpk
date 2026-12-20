@@ -29,6 +29,15 @@ int  mpk_pdf_page(mpk_pdf *d, int idx, mpk_page *pi);
 /* 抽取第 idx 页的整页图像，解码为 RGB。max_dim>0 时在解码前不缩放（缩放交给调用方）。 */
 int  mpk_pdf_page_image(mpk_pdf *d, int idx, mpk_img *img, char *err, size_t errcap);
 uint64_t mpk_pdf_size(mpk_pdf *d);
+/* 无损直通：交出第 idx 页原图的 JPEG 原始字节（不解码、不改一位）。
+   返回 0 成功；-2 = 这页不支持直通（不是单张 JPEG / 带蒙版 / 渐进式等），调用方应改走重编码。
+   指针只在下一次 mpk_pdf_reset/page* 调用前有效，调用方要立刻拷走。 */
+int  mpk_pdf_page_stream(mpk_pdf *d, int idx, const uint8_t **buf, size_t *len,
+                         int *pw, int *ph, char *err, size_t errcap);
+/* 同上，但额外告诉调用方原始码流类型：0 = JPEG，1 = zlib 压的 8bit 行优先像素（*ncomp=1/3）。
+   两种都是"原样搬运、零误差"。 */
+int  mpk_pdf_page_stream2(mpk_pdf *d, int idx, const uint8_t **buf, size_t *len,
+                          int *pw, int *ph, int *kind, int *ncomp, char *err, size_t errcap);
 void mpk_pdf_close(mpk_pdf *d);
 /* 释放上一个页调用产生的临时解析对象，长时间逐页处理时必须调用 */
 void mpk_pdf_reset(mpk_pdf *d);

@@ -14,13 +14,15 @@
 
 static int g_sub = 1;   /* 1 = 4:2:0（默认，体积小）；0 = 4:4:4（彩色细节更利落） */
 
-void mpk_preset_balanced(mpk_preset *p) { p->max_dim = 1600; p->quality = 74; p->subsample = g_sub; p->gray = 2; p->dedup = 1; p->sha = 1; }
-void mpk_preset_high(mpk_preset *p)     { p->max_dim = 2000; p->quality = 82; p->subsample = 1; p->gray = 2; p->dedup = 1; p->sha = 1; }
-void mpk_preset_extreme(mpk_preset *p)  { p->max_dim = 1280; p->quality = 64; p->subsample = 1; p->gray = 2; p->dedup = 1; p->sha = 1; }
-void mpk_preset_ultra(mpk_preset *p)    { p->max_dim = 1080; p->quality = 56; p->subsample = 1; p->gray = 2; p->dedup = 1; p->sha = 1; }
-void mpk_preset_economy(mpk_preset *p)  { p->max_dim = 960;  p->quality = 48; p->subsample = 1; p->gray = 2; p->dedup = 1; p->sha = 1; }
-void mpk_preset_extreme2(mpk_preset *p) { p->max_dim = 880;  p->quality = 40; p->subsample = g_sub; p->gray = 2; p->dedup = 1; p->sha = 1; }
-void mpk_preset_bone(mpk_preset *p)     { p->max_dim = 760;  p->quality = 34; p->subsample = 1; p->gray = 2; p->dedup = 1; p->sha = 1; }
+void mpk_preset_balanced(mpk_preset *p) { p->max_dim = 1600; p->quality = 74; p->subsample = g_sub; p->gray = 2; p->dedup = 1; p->sha = 1; p->lossless = 0; p->min_psnr = 0; p->passthrough_fallback = 1; }
+void mpk_preset_high(mpk_preset *p)     { p->max_dim = 2000; p->quality = 82; p->subsample = 1; p->gray = 2; p->dedup = 1; p->sha = 1; p->lossless = 0; p->min_psnr = 0; p->passthrough_fallback = 1; }
+void mpk_preset_extreme(mpk_preset *p)  { p->max_dim = 1280; p->quality = 64; p->subsample = 1; p->gray = 2; p->dedup = 1; p->sha = 1; p->lossless = 0; p->min_psnr = 0; p->passthrough_fallback = 1; }
+void mpk_preset_ultra(mpk_preset *p)    { p->max_dim = 1080; p->quality = 56; p->subsample = 1; p->gray = 2; p->dedup = 1; p->sha = 1; p->lossless = 0; p->min_psnr = 0; p->passthrough_fallback = 1; }
+void mpk_preset_economy(mpk_preset *p)  { p->max_dim = 960;  p->quality = 48; p->subsample = 1; p->gray = 2; p->dedup = 1; p->sha = 1; p->lossless = 0; p->min_psnr = 0; p->passthrough_fallback = 1; }
+void mpk_preset_extreme2(mpk_preset *p) { p->max_dim = 880;  p->quality = 40; p->subsample = g_sub; p->gray = 2; p->dedup = 1; p->sha = 1; p->lossless = 0; p->min_psnr = 0; p->passthrough_fallback = 1; }
+void mpk_preset_maxq(mpk_preset *p)     { p->max_dim = 99999; p->quality = 92; p->subsample = 0; p->gray = 2; p->dedup = 1; p->sha = 1; p->lossless = 0; p->min_psnr = 38; p->passthrough_fallback = 0; }
+void mpk_preset_lossless(mpk_preset *p) { p->max_dim = 0; p->quality = 95; p->subsample = 0; p->gray = 0; p->dedup = 1; p->sha = 1; p->lossless = 1; p->min_psnr = 0; p->passthrough_fallback = 1; }
+void mpk_preset_bone(mpk_preset *p)     { p->max_dim = 760;  p->quality = 34; p->subsample = 1; p->gray = 2; p->dedup = 1; p->sha = 1; p->lossless = 0; p->min_psnr = 0; p->passthrough_fallback = 1; }
 
 /* 判断是否近似灰度图 */
 static int nearly_gray(const mpk_img *im) {
@@ -58,6 +60,8 @@ typedef struct {
     uint8_t *jpg;
     size_t   len;
     int      w, h, gray;
+    int      codec;      /* MPK_CODEC_JPEG / MPK_CODEC_DEFLATE */
+    int      ncomp;      /* DEFLATE 时 = 1 或 3 */
     uint32_t dpi;
     double   px;
     int      state;      /* 0 空 / 1 就绪 / 2 失败 */
@@ -91,9 +95,47 @@ static int pk_rss(void) {
 /* 分阶段计时（MPK_PACK_DBG=1 时汇总打印，用来找瓶颈） */
 static double g_t_dec, g_t_fit, g_t_enc, g_t_sharp;
 static int    g_t_n;
+static int    g_guard_fix, g_guard_pass, g_guard_fail;
 static double now_s(void) {
     struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);
     return (double)ts.tv_sec + ts.tv_nsec / 1e9;
+}
+
+/* 单页 PSNR：把重编码出来的 JPEG 解回来，跟源像素比 */
+static double page_psnr(const uint8_t *jpg, size_t jlen, const mpk_img *src) {
+    mpk_img dec; memset(&dec, 0, sizeof dec);
+    if (mpk_jpeg_decode(jpg, jlen, &dec)) return 0.0;
+    if (dec.w != src->w || dec.h != src->h) { mpk_img_free(&dec); return 0.0; }
+    double se = 0; long n = 0;
+    for (long i = 0; i < (long)src->w * src->h; i++) {
+        const uint8_t *a = src->pix + (size_t)i * 3, *b = dec.pix + (size_t)i * 3;
+        for (int c = 0; c < 3; c++) { int dv = (int)a[c] - (int)b[c]; se += (double)dv * dv; n++; }
+    }
+    mpk_img_free(&dec);
+    if (!n || se == 0) return 99.0;
+    return 10.0 * log10(255.0 * 255.0 / (se / n));
+}
+
+/* 把某页原图 JPEG 原样拷出来当页数据（零误差） */
+static int take_passthrough(mpk_pdf *d, int i, const mpk_page *pi, mt_slot *s) {
+    const uint8_t *buf = NULL; size_t len = 0; int pw = 0, ph = 0, kind = 0, nc = 3;
+    char err[128] = {0};
+    int rc = mpk_pdf_page_stream2(d, i, &buf, &len, &pw, &ph, &kind, &nc, err, sizeof err);
+    if (rc) {
+        snprintf(s->err, sizeof s->err, "第 %d 页无法无损直通：%s", i + 1, err[0] ? err : "不支持");
+        return -10;
+    }
+    uint8_t *cp = (uint8_t *)malloc(len ? len : 1);
+    if (!cp) return -3;
+    memcpy(cp, buf, len);
+    double dpi = 72.0 * pw / (pi->w_pt > 1 ? pi->w_pt : 612.0);
+    s->dpi = (uint32_t)(dpi > 65535 ? 65535 : dpi);
+    s->px = (uint32_t)(pw > ph ? pw : ph);
+    s->w = pw; s->h = ph; s->gray = 0;
+    s->codec = kind ? MPK_CODEC_DEFLATE : MPK_CODEC_JPEG;
+    s->ncomp = kind ? nc : 3;
+    s->jpg = cp; s->len = len;
+    return 0;
 }
 
 static int encode_one(mpk_pdf *d, int i, const mpk_preset *pr, mt_slot *s) {
@@ -107,6 +149,7 @@ static int encode_one(mpk_pdf *d, int i, const mpk_preset *pr, mt_slot *s) {
         snprintf(s->err, sizeof s->err, "第 %d 页：%s", i + 1, pi.why);
         return -10;
     }
+    if (pr->lossless) return take_passthrough(d, i, &pi, s);
     mpk_img im;
     memset(&im, 0, sizeof im);
     char err[128] = {0};
@@ -143,8 +186,34 @@ static int encode_one(mpk_pdf *d, int i, const mpk_preset *pr, mt_slot *s) {
     s->w = fit.w; s->h = fit.h; s->gray = use_gray;
     mpk_img_free(&fit);
     if (e2) { snprintf(s->err, sizeof s->err, "第 %d 页：JPEG 编码失败", i + 1); return -10; }
+    /* 画质守卫：不达标就提质量重编，最多两轮；仍不达标且允许兜底时，这一页改用原图直通（零误差） */
+    if (pr->min_psnr > 0 && !pr->lossless) {
+        double ps = page_psnr(jpg, jlen, &fit);
+        for (int k = 0; k < 2 && ps < pr->min_psnr; k++) {
+            int q = pr->quality + (k + 1) * 8;
+            if (q > 95) q = 95;
+            uint8_t *j2 = NULL; size_t l2 = 0;
+            if (mpk_jpeg_encode(fit.pix, fit.w, fit.h, q, pr->subsample, use_gray, &j2, &l2)) break;
+            double ps2 = page_psnr(j2, l2, &fit);
+            if (ps2 > ps) { free(jpg); jpg = j2; jlen = l2; ps = ps2; g_guard_fix++; }
+            else free(j2);
+        }
+        if (ps < pr->min_psnr && pr->passthrough_fallback) {
+            mt_slot tmp; memset(&tmp, 0, sizeof tmp);
+            if (take_passthrough(d, i, &pi, &tmp) == 0) {
+                mpk_img_free(&fit);
+                free(jpg);
+                *s = tmp;
+                g_guard_pass++;
+                return 0;
+            }
+        }
+        if (ps < pr->min_psnr) g_guard_fail++;
+    }
     s->jpg = jpg;
     s->len = jlen;
+    s->codec = MPK_CODEC_JPEG;
+    s->ncomp = use_gray ? 1 : 3;
     {
         double t3 = now_s();
         g_t_dec += t_dec1 - t_dec0; g_t_fit += t_fit1 - t_dec1;
@@ -155,6 +224,9 @@ static int encode_one(mpk_pdf *d, int i, const mpk_preset *pr, mt_slot *s) {
 
 void mpk_pack_dump_stage_times(void) {
     if (!g_t_n || !getenv("MPK_PACK_DBG")) return;
+    if (g_guard_fix || g_guard_pass || g_guard_fail)
+        fprintf(stderr, "[guard] 提质量重编 %d 页  直通兜底 %d 页  仍不达标 %d 页\n",
+                g_guard_fix, g_guard_pass, g_guard_fail);
     fprintf(stderr, "[stage] n=%d 解压+解码 %.2fs  缩放 %.2fs  锐化 %.2fs  JPEG编码 %.2fs\n",
             g_t_n, g_t_dec, g_t_fit, g_t_sharp, g_t_enc);
 }
@@ -298,8 +370,9 @@ int mpk_pack_pdf_threads(const char *pdf_path, const char *out_path, const mpk_p
         e.width = (uint32_t)shot.w;
         e.height = (uint32_t)shot.h;
         e.dpi = (uint16_t)shot.dpi;
-        e.codec = MPK_CODEC_JPEG;
-        e.cs = shot.gray ? MPK_CS_GRAY : MPK_CS_RGB;
+        e.codec = (uint8_t)(shot.codec ? shot.codec : MPK_CODEC_JPEG);
+        if (shot.codec == MPK_CODEC_DEFLATE) e.cs = (uint8_t)(shot.ncomp == 1 ? MPK_CS_GRAY : MPK_CS_RGB);
+        else e.cs = shot.gray ? MPK_CS_GRAY : MPK_CS_RGB;
         e.data = shot.jpg;
         e.len = shot.len;
         px_sum += shot.px;

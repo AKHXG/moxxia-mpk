@@ -11,8 +11,13 @@ typedef struct {
     int gray;         /* 0=彩色 1=强制灰度 2=自动判断 */
     int dedup;        /* 1=相同页只存一份 */
     int sha;          /* 1=逐页 SHA-256 */
+    int lossless;     /* 1=无损直通（原图 JPEG 一位不改；不解码、不缩放、不重编码） */
+    double min_psnr;  /* >0 时开画质守卫：单页重编码 PSNR 低于此值就自动提质量，仍不够则直通原图 */
+    int passthrough_fallback; /* 1=重编码页在守卫下仍不达标时，允许改用原图直通兜底 */
 } mpk_preset;
 
+void mpk_preset_maxq(mpk_preset *p);      /* 原画：原分辨率 / q92 / 4:4:4 / 守卫 38dB（只提质量，不直通） */
+void mpk_preset_lossless(mpk_preset *p);  /* 无损：原图码流直通，零误差 */
 void mpk_preset_balanced(mpk_preset *p);   /* 均衡：1600px / q74 */
 void mpk_preset_high(mpk_preset *p);       /* 高清：2000px / q82 */
 void mpk_preset_extreme(mpk_preset *p);    /* 极限：1280px / q64 */

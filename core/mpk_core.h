@@ -3,6 +3,7 @@
 #define MPK_CORE_H
 
 #include <stdint.h>
+#include "mpk_jpeg.h"
 #include <stddef.h>
 
 #ifdef __cplusplus
@@ -22,10 +23,14 @@ extern "C" {
 #define MPK_CODEC_WEBP 1
 #define MPK_CODEC_PNG  2
 #define MPK_CODEC_RAW  3
+#define MPK_CODEC_DEFLATE 4   /* zlib 压缩的 8bit 行优先像素；索引里的 cs 字段 = 通道数(1/3) */
 /* colorspace */
 #define MPK_CS_GRAY 0
 #define MPK_CS_RGB  1
 #define MPK_CS_BW   2
+
+/* 把一页解成 RGB（JPEG 页或无损直通的 DEFLATE 页都行）。返回 0 成功。 */
+int mpk_page_rgb(const char *path, int idx, mpk_img *out);
 
 typedef struct {
     uint32_t    page_id;   /* 0-based 原始页序，保证打开后页序与 PDF 一致 */
