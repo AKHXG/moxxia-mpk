@@ -187,6 +187,10 @@ the core string (`MPK 4.0 engine / container 1.1 / pure C / zero deps`).
   equal size with visibly crisper lines; an optional 4:4:4 chroma mode helps colour comics (+10~15% size).
   Measurements show resolution beats JPEG quality at equal bytes, which is how the ladder is ordered.
 
+- **4.13 fix.** A shadowed loop variable inside the raster fallback made every PDF that the C extractor
+  cannot pull a page image from fail outright, with nonsense progress numbers; fixed, and the fallback now
+  renders at 2000px.
+
 ## 10. License
 
 MIT — see [LICENSE](LICENSE).

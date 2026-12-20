@@ -51,6 +51,8 @@ struct mpk_pdf {
     int     *page_obj;     /* 页对象号 */
     int      npages;
     int      page_cap;     /* 页数组容量，按需倍增 */
+    int     *seen;         /* 遍历页树时已进过的 Pages 节点对象号，防环形/菱形结构把页数吹爆 */
+    int      nseen, scen;
     int      scanned;
     int      mapped;       /* buf 来自 mmap */
     int      an_base;      /* 打开阶段结束时的分配数，之后为每页临时区 */
@@ -672,9 +674,27 @@ static void release_since(struct mpk_pdf *d, int a0, int t0) {
     if (d->ntmp > t0) d->ntmp = t0;
 }
 
+#define MPK_MAX_PAGES 2000000   /* 硬上限：超过就当文件有问题，不再往下烧内存 */
+
+static int seen_has(struct mpk_pdf *d, int num) {
+    for (int i = 0; i < d->nseen; i++) if (d->seen[i] == num) return 1;
+    return 0;
+}
+
+static void seen_add(struct mpk_pdf *d, int num) {
+    if (d->nseen >= d->scen) {
+        int nc = d->scen ? d->scen * 2 : 64;
+        int *nb = (int *)realloc(d->seen, sizeof(int) * (size_t)nc);
+        if (!nb) return;
+        d->seen = nb;
+        d->scen = nc;
+    }
+    d->seen[d->nseen++] = num;
+}
+
 static void walk_pages(struct mpk_pdf *d, pobj *node, int depth,
                        pobj *inh_res, pobj *inh_box) {
-    if (depth > 24) return;
+    if (depth > 24 || d->npages >= MPK_MAX_PAGES) return;
     int a0 = d->an, t0 = d->ntmp;
     pobj *n = resolve(d, node);
     if (!n) { release_since(d, a0, t0); return; }
@@ -686,6 +706,12 @@ static void walk_pages(struct mpk_pdf *d, pobj *node, int depth,
     if (box) inh_box = box;
     if (name_is(type, "Pages") || (kids && kids->t == T_ARR)) {
         if (!kids || kids->t != T_ARR) { release_since(d, a0, t0); return; }
+        /* 同一个 Pages 节点只走一次：坏文件里 Kids 指回父节点时会指数级膨胀
+           （36MB 的 21 页漫画曾被数成 505 万页，压缩一直"失败"） */
+        if (node->t == T_REF) {
+            if (seen_has(d, node->num)) { release_since(d, a0, t0); return; }
+            seen_add(d, node->num);
+        }
         for (int i = 0; i < kids->n; i++) {
             pobj *k = kids->arr[i];
             if (k->t == T_REF) walk_pages(d, k, depth + 1, inh_res, inh_box);
@@ -900,6 +926,8 @@ int mpk_pdf_open(mpk_pdf **out, const char *path) {
     d->page_obj = NULL;
     d->npages = 0;
     d->page_cap = 0;
+    d->seen = NULL;
+    d->nseen = d->scen = 0;
     if (getenv("MPK_PDF_DBG")) fprintf(stderr, "[pdf] before walk rss=%dMB\n", dbg_rss());
     walk_pages(d, root, 0, NULL, NULL);
     if (getenv("MPK_PDF_DBG")) fprintf(stderr, "[pdf] after walk rss=%dMB pages=%d an=%d\n", dbg_rss(), d->npages, d->an);
@@ -1183,6 +1211,7 @@ void mpk_pdf_close(mpk_pdf *d) {
     for (int i = 0; i < d->an; i++) free(d->ak[i]);
     free(d->ak);
     free(d->page_obj);
+    free(d->seen);
     free(d->tab);
     if (d->buf) {
         if (d->mapped) munmap((void *)d->buf, d->len);
