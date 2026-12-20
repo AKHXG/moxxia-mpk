@@ -176,6 +176,10 @@ the core string (`MPK 4.0 engine / container 1.1 / pure C / zero deps`).
 - **Mirrored output.** When the source folder has subfolders, matching subfolders are created inside the
   output directory (rows show a 📁 tag); SAF output creates them level by level via `DocumentsContract`.
 
+- **Manifest.** Each batch drops `墨匣清单.tsv` (BOM included, opens cleanly in Excel) into the output
+  folder: file, subfolder, pages, original/output size, ratio, time, integrity, notes — easy to audit
+  thousands of files. The summary dialog's "Copy details" pastes straight into chat.
+
 ## 10. License
 
 MIT — see [LICENSE](LICENSE).
