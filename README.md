@@ -218,6 +218,11 @@ bytes straight out of the container), and **Aster packages** (read-only parsing 
 `ASEPKG1 .ase`, `AUP1 .aup` and `.xn` sources: name/title, version, category, body length, recomputed
 CRC32, EX3 fingerprint, layout sanity). Nothing is repacked or rewritten.
 
+- **4.15.** Progress now shows **pages per second and the estimated time left** (current file by measured page
+  rate, remaining files by the average of finished ones); the foreground notification appends the batch
+  percentage; the summary dialog gains **copy output path**; the default worker count is raised to the core
+  count (max 4 instead of 3), which is where the SMask fast path now pays off.
+
 ## 10. License
 
 MIT — see [LICENSE](LICENSE).
