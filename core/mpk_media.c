@@ -7,6 +7,7 @@
 #include <string.h>
 #include <math.h>
 #include <sys/stat.h>
+#include <unistd.h>
 #include <pthread.h>
 
 static uint32_t rd32(const uint8_t *p) { return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24); }
@@ -41,6 +42,8 @@ typedef struct {
     uint32_t fps_num;    /* 微秒每帧换算 */
     uint32_t micros;
     uint32_t total;
+    int      has_audio;  /* 有 auds 流 */
+    unsigned acodec;     /* wFormatTag：1=PCM 0x55=MP3 0xFF=AAC */
 } avi_t;
 
 static int avi_add(avi_t *a, uint64_t off, uint32_t len) {
@@ -96,20 +99,25 @@ static int avi_parse(const uint8_t *b, size_t len, avi_t *a, char *err, size_t c
                     } else if (!memcmp(b + q, "LIST", 4) && q + 12 <= e && !memcmp(b + q + 8, "strl", 4)) {
                         size_t r = q + 12, re = q + 8 + cs;
                         if (re > e) re = e;
+                        int cur_vids = 0, cur_auds = 0;
                         while (r + 8 <= re) {
                             uint32_t rs = rd32(b + r + 4);
                             if (!memcmp(b + r, "strh", 4) && r + 8 + 8 <= re) {
                                 const uint8_t *p = b + r + 8;
-                                if (!memcmp(p, "vids", 4)) {
-                                    /* fccHandler 在 +4，但很多文件这里是 0，真正的编码在 strf */
-                                }
+                                cur_vids = !memcmp(p, "vids", 4);
+                                cur_auds = !memcmp(p, "auds", 4);
+                                if (cur_auds) a->has_audio = 1;
                             } else if (!memcmp(b + r, "strf", 4) && r + 8 + 20 <= re) {
                                 const uint8_t *p = b + r + 8;
-                                int bw = (int)rd32(p + 4), bh = (int)rd32(p + 8);
-                                uint32_t comp = rd32(p + 16);
-                                if (!a->codec && bw > 0 && bh > 0) {
-                                    a->codec = comp;
-                                    if (!a->w) { a->w = bw; a->h = bh; }
+                                if (cur_vids) {
+                                    int bw = (int)rd32(p + 4), bh = (int)rd32(p + 8);
+                                    uint32_t comp = rd32(p + 16);
+                                    if (!a->codec && bw > 0 && bh > 0) {
+                                        a->codec = comp;
+                                        if (!a->w) { a->w = bw; a->h = bh; }
+                                    }
+                                } else if (cur_auds && !a->acodec) {
+                                    a->acodec = (unsigned)p[0] | ((unsigned)p[1] << 8);   /* WAVEFORMATEX 的 wFormatTag（小端） */
                                 }
                             }
                             r += 8 + rs + (rs & 1);
@@ -345,6 +353,11 @@ int mpk_video_probe(const char *path, mpk_video_info *vi, char *err, size_t cap)
                      (char)((a.codec >> 16) & 0xFF), (char)((a.codec >> 24) & 0xFF));
             if (!a.codec) strcpy(vi->vcodec, "MJPG");
             vi->rot = 0; vi->sar = 1.0;
+            if (a.has_audio) {
+                const char *an = a.acodec == 1 ? "PCM" : a.acodec == 0x55 ? "MP3" : a.acodec == 0xFF ? "AAC"
+                                 : a.acodec == 0x161 ? "WMA" : "音频";
+                snprintf(vi->acodec, sizeof vi->acodec, "%s", an);
+            }
             rc = 0;
             free(a.fr);
         }
@@ -422,6 +435,115 @@ static double v_psnr(const uint8_t *jpg, size_t jlen, const mpk_img *ref) {
     return 10.0 * log10(255.0 * 255.0 / mse);
 }
 
+/* 有音轨的 MJPEG：重编码只留视频、声音会丢，所以整个文件零误差直通（声音一位不改） */
+static int pack_whole_audio(const char *path, const char *out, const mpk_video_info *vi,
+                            mpk_stats *st, char *rep, size_t cap, mpk_progress_fn cb, void *ud) {
+    int rc = pack_whole(path, out, vi, st, rep, cap, cb, ud);
+    if (!rc) {
+        char note[512];
+        snprintf(note, sizeof note, "%s（带 %s 音轨：重编码会丢声音，已零误差直通）", rep, vi->acodec);
+        snprintf(rep, cap, "%s", note);
+    }
+    return rc;
+}
+
+/* ---- 单帧：解码 → 转正 → 像素比纠正 → 等比缩放 → 灰度判定 → 编码 → 画质守卫 ---- */
+typedef struct {
+    const uint8_t *b; uint32_t off, len;
+    const mpk_video_info *vi;
+    const mpk_preset *pr;
+    uint8_t *jpg; size_t jlen;
+    int w, h, gray, err, fix, fail;
+} vjob;
+
+static void *vjob_run(void *arg) {
+    vjob *j = (vjob *)arg;
+    mpk_img im; memset(&im, 0, sizeof im);
+    if (mpk_jpeg_decode(j->b + j->off, j->len, &im)) { j->err = -1; return NULL; }
+
+    mpk_img cur; memset(&cur, 0, sizeof cur);
+    if (j->vi->rot == 90 || j->vi->rot == 270) {
+        if (mpk_img_rotate90(&im, j->vi->rot == 90 ? 0 : 1, &cur)) { mpk_img_free(&im); j->err = -3; return NULL; }
+        mpk_img_free(&im);
+    } else if (j->vi->rot == 180) {
+        mpk_img t1; memset(&t1, 0, sizeof t1);
+        if (mpk_img_rotate90(&im, 0, &t1)) { mpk_img_free(&im); j->err = -3; return NULL; }
+        mpk_img_free(&im);
+        if (mpk_img_rotate90(&t1, 0, &cur)) { mpk_img_free(&t1); j->err = -3; return NULL; }
+        mpk_img_free(&t1);
+    } else { cur = im; memset(&im, 0, sizeof im); }
+
+    if (j->vi->sar > 0 && fabs(j->vi->sar - 1.0) > 0.001) {
+        int nw = (int)(cur.w * j->vi->sar + 0.5);
+        if (nw < 1) nw = 1;
+        if (nw > 8000) nw = 8000;
+        mpk_img fx; memset(&fx, 0, sizeof fx);
+        if (mpk_img_area_resize(&cur, nw, cur.h, &fx)) { mpk_img_free(&cur); j->err = -3; return NULL; }
+        mpk_img_free(&cur);
+        cur = fx;
+    }
+
+    mpk_img fit; memset(&fit, 0, sizeof fit);
+    if (cur.w <= j->pr->max_dim && cur.h <= j->pr->max_dim) { fit = cur; memset(&cur, 0, sizeof cur); }
+    else if (mpk_img_fit(&cur, j->pr->max_dim, &fit)) { mpk_img_free(&cur); j->err = -3; return NULL; }
+    mpk_img_free(&cur);
+
+    int use_gray = j->pr->gray == 1;
+    if (j->pr->gray == 2) {
+        long step = (long)fit.w * fit.h / 3000; if (step < 1) step = 1;
+        long acc = 0, n = 0;
+        for (long k = 0; k < (long)fit.w * fit.h; k += step) {
+            const uint8_t *p = fit.pix + (size_t)k * 3;
+            int mx = p[0], mn = p[0];
+            for (int c = 1; c < 3; c++) { if (p[c] > mx) mx = p[c]; if (p[c] < mn) mn = p[c]; }
+            acc += mx - mn; n++;
+        }
+        if (n && (double)acc / n < 6.0) use_gray = 1;
+    }
+    if (use_gray) {
+        for (long k = 0; k < (long)fit.w * fit.h; k++) {
+            uint8_t *p = fit.pix + (size_t)k * 3;
+            int y = (p[0] * 77 + p[1] * 150 + p[2] * 29) >> 8;
+            p[0] = p[1] = p[2] = (uint8_t)y;
+        }
+    }
+
+    uint8_t *jpg = NULL; size_t jlen = 0;
+    int q = j->pr->quality;
+    if (mpk_jpeg_encode(fit.pix, fit.w, fit.h, q, j->pr->subsample, use_gray, &jpg, &jlen)) {
+        mpk_img_free(&fit); j->err = -10; return NULL;
+    }
+    if (j->pr->min_psnr > 0) {
+        double ps = v_psnr(jpg, jlen, &fit);
+        for (int k = 0; k < 2 && ps < j->pr->min_psnr; k++) {
+            int q2 = q + (k ? 16 : 8); if (q2 > 95) q2 = 95;
+            uint8_t *j2 = NULL; size_t l2 = 0;
+            if (mpk_jpeg_encode(fit.pix, fit.w, fit.h, q2, j->pr->subsample, use_gray, &j2, &l2)) break;
+            double ps2 = v_psnr(j2, l2, &fit);
+            if (ps2 > ps) { free(jpg); jpg = j2; jlen = l2; ps = ps2; q = q2; j->fix++; }
+            else { free(j2); break; }
+        }
+        if (ps < j->pr->min_psnr) j->fail++;
+    }
+    j->jpg = jpg; j->jlen = jlen;
+    j->w = fit.w; j->h = fit.h; j->gray = use_gray;
+    mpk_img_free(&fit);
+    return NULL;
+}
+
+/* 并行度：MPK_THREADS 优先，否则核数，最多 4（内存按 每帧 RGB + 若干缓冲算） */
+static int v_threads(void) {
+    const char *e = getenv("MPK_THREADS");
+    int n = e ? atoi(e) : 0;
+    if (n <= 0) {
+        long c = sysconf(_SC_NPROCESSORS_ONLN);
+        n = c > 0 ? (int)c : 2;
+    }
+    if (n > 4) n = 4;
+    if (n < 1) n = 1;
+    return n;
+}
+
 static int pack_mjpeg(const char *path, const char *out, const mpk_video_info *vi,
                       const mpk_preset *pr, mpk_stats *st, char *rep, size_t cap,
                       mpk_progress_fn cb, void *ud) {
@@ -446,99 +568,70 @@ static int pack_mjpeg(const char *path, const char *out, const mpk_video_info *v
     uint32_t flags = MPK_FLAG_PAGE_SHA | MPK_FLAG_VIDEO;
     if (mpk_writer_begin(&w, out, name, len, flags, nfr)) { free(b); free(fr); return -12; }
     mpk_writer_set_fps_milli(w, (uint32_t)(vi->fps * 1000.0 + 0.5));
-    uint32_t gray_cnt = 0;
-    for (uint32_t i = 0; i < nfr; i++) {
-        mpk_img im; memset(&im, 0, sizeof im);
-        if (mpk_jpeg_decode(b + fr[i].off, fr[i].len, &im)) {
-            snprintf(rep, cap, "第 %u 帧 JPEG 解不开", i + 1);
-            mpk_writer_abort(w); free(b); free(fr); return -10;
-        }
-        /* 按原视频的「显示比例」来：先转正（手机竖拍 90/270），再按像素宽高比纠正，最后才等比缩放 */
-        mpk_img cur; memset(&cur, 0, sizeof cur);
-        if (vi->rot == 90 || vi->rot == 270) {
-            if (mpk_img_rotate90(&im, vi->rot == 90 ? 0 : 1, &cur)) { mpk_img_free(&im); mpk_writer_abort(w); free(b); free(fr); return -3; }
-            mpk_img_free(&im);
-        } else if (vi->rot == 180) {
-            mpk_img t1; memset(&t1, 0, sizeof t1);
-            if (mpk_img_rotate90(&im, 0, &t1)) { mpk_img_free(&im); mpk_writer_abort(w); free(b); free(fr); return -3; }
-            mpk_img_free(&im);
-            if (mpk_img_rotate90(&t1, 0, &cur)) { mpk_img_free(&t1); mpk_writer_abort(w); free(b); free(fr); return -3; }
-            mpk_img_free(&t1);
-        } else { cur = im; memset(&im, 0, sizeof im); }
 
-        if (vi->sar > 0 && fabs(vi->sar - 1.0) > 0.001) {
-            int nw = (int)(cur.w * vi->sar + 0.5);
-            if (nw < 1) nw = 1;
-            if (nw > 8000) nw = 8000;
-            mpk_img fx; memset(&fx, 0, sizeof fx);
-            if (mpk_img_area_resize(&cur, nw, cur.h, &fx)) { mpk_img_free(&cur); mpk_writer_abort(w); free(b); free(fr); return -3; }
-            mpk_img_free(&cur);
-            cur = fx;
-        }
+    int th = v_threads();
+    if ((uint32_t)th > nfr) th = (int)nfr;
+    vjob *jobs = (vjob *)calloc((size_t)th, sizeof(vjob));
+    pthread_t *tid = (pthread_t *)calloc((size_t)th, sizeof(pthread_t));
+    if (!jobs || !tid) { free(jobs); free(tid); mpk_writer_abort(w); free(b); free(fr); return -3; }
 
-        mpk_img fit; memset(&fit, 0, sizeof fit);
-        if (cur.w <= pr->max_dim && cur.h <= pr->max_dim) { fit = cur; memset(&cur, 0, sizeof cur); }
-        else if (mpk_img_fit(&cur, pr->max_dim, &fit)) { mpk_img_free(&cur); mpk_writer_abort(w); free(b); free(fr); return -3; }
-        mpk_img_free(&cur);
-        int use_gray = pr->gray == 1;
-        if (pr->gray == 2) {
-            long step = (long)fit.w * fit.h / 3000; if (step < 1) step = 1;
-            long acc = 0, n = 0;
-            for (long k = 0; k < (long)fit.w * fit.h; k += step) {
-                const uint8_t *p = fit.pix + (size_t)k * 3;
-                int mx = p[0], mn = p[0];
-                for (int c = 1; c < 3; c++) { if (p[c] > mx) mx = p[c]; if (p[c] < mn) mn = p[c]; }
-                acc += mx - mn; n++;
-            }
-            if (n && (double)acc / n < 6.0) use_gray = 1;
+    uint32_t gray_cnt = 0, i = 0;
+    while (i < nfr) {
+        uint32_t n = nfr - i < (uint32_t)th ? nfr - i : (uint32_t)th;
+        for (uint32_t k = 0; k < n; k++) {
+            vjob *j = &jobs[k];
+            memset(j, 0, sizeof *j);
+            j->b = b; j->off = fr[i + k].off; j->len = fr[i + k].len;
+            j->vi = vi; j->pr = pr;
         }
-        if (use_gray) {
-            for (long k = 0; k < (long)fit.w * fit.h; k++) {
-                uint8_t *p = fit.pix + (size_t)k * 3;
-                int y = (p[0] * 77 + p[1] * 150 + p[2] * 29) >> 8;
-                p[0] = p[1] = p[2] = (uint8_t)y;
+        if (n == 1) vjob_run(&jobs[0]);
+        else {
+            int started = 0;
+            for (uint32_t k = 0; k < n; k++) {
+                if (!pthread_create(&tid[k], NULL, vjob_run, &jobs[k])) started++;
+                else vjob_run(&jobs[k]);
             }
-            gray_cnt++;
+            for (uint32_t k = 0; k < n; k++) if (started) pthread_join(tid[k], NULL);
         }
-        uint8_t *jpg = NULL; size_t jlen = 0;
-        int q = pr->quality;
-        if (mpk_jpeg_encode(fit.pix, fit.w, fit.h, q, pr->subsample, use_gray, &jpg, &jlen)) {
-            mpk_img_free(&fit); mpk_writer_abort(w); free(b); free(fr);
-            snprintf(rep, cap, "第 %u 帧编码失败", i + 1);
+        for (uint32_t k = 0; k < n; k++) {
+            vjob *j = &jobs[k];
+            uint32_t idx = i + k;
+            if (j->err) {
+                snprintf(rep, cap, "第 %u 帧处理失败", idx + 1);
+                for (uint32_t q2 = 0; q2 < k; q2++) free(jobs[q2].jpg);
+                free(jobs); free(tid); mpk_writer_abort(w); free(b); free(fr);
+                return j->err == -3 ? -3 : -10;
+            }
+            mpk_entry e; memset(&e, 0, sizeof e);
+            e.page_id = idx;
+            e.width = (uint32_t)j->w; e.height = (uint32_t)j->h;
+            e.codec = MPK_CODEC_JPEG; e.cs = j->gray ? MPK_CS_GRAY : MPK_CS_RGB;
+            e.data = j->jpg; e.len = j->jlen;
+            g_fix += j->fix; g_fail += j->fail;
+            if (j->gray) gray_cnt++;
+            int prc = mpk_writer_put(w, &e);
+            free(j->jpg); j->jpg = NULL;
+            if (prc) {
+                for (uint32_t q2 = k + 1; q2 < n; q2++) free(jobs[q2].jpg);
+                free(jobs); free(tid); mpk_writer_abort(w); free(b); free(fr);
+                snprintf(rep, cap, "写第 %u 帧失败", idx + 1);
+                return -12;
+            }
+        }
+        if (v_tick(&(vprog){cb, ud, (int)(i + n - 1), (int)nfr})) {
+            free(jobs); free(tid); mpk_writer_abort(w); free(b); free(fr);
+            snprintf(rep, cap, "已取消");
             return -10;
         }
-        /* 画质守卫：解码回来对帧比 PSNR，不够就提质量重编（视频不降画质） */
-        if (pr->min_psnr > 0) {
-            double ps = v_psnr(jpg, jlen, &fit);
-            for (int k = 0; k < 2 && ps < pr->min_psnr; k++) {
-                int q2 = q + (k ? 16 : 8); if (q2 > 95) q2 = 95;
-                uint8_t *j2 = NULL; size_t l2 = 0;
-                if (mpk_jpeg_encode(fit.pix, fit.w, fit.h, q2, pr->subsample, use_gray, &j2, &l2)) break;
-                double ps2 = v_psnr(j2, l2, &fit);
-                if (ps2 > ps) { free(jpg); jpg = j2; jlen = l2; ps = ps2; q = q2; g_fix++; }
-                else { free(j2); break; }
-            }
-            if (ps < pr->min_psnr) g_fail++;
-        }
-        mpk_entry e; memset(&e, 0, sizeof e);
-        e.page_id = i;
-        e.width = (uint32_t)fit.w; e.height = (uint32_t)fit.h;
-        e.codec = MPK_CODEC_JPEG; e.cs = use_gray ? MPK_CS_GRAY : MPK_CS_RGB;
-        e.data = jpg; e.len = jlen;
-        int prc = mpk_writer_put(w, &e);
-        mpk_img_free(&fit);
-        free(jpg);
-        if (prc) { mpk_writer_abort(w); free(b); free(fr); snprintf(rep, cap, "写第 %u 帧失败", i + 1); return -12; }
-        if (v_tick(&(vprog){cb, ud, (int)i, (int)nfr})) {
-            mpk_writer_abort(w); free(b); free(fr); snprintf(rep, cap, "已取消"); return -10;
-        }
+        i += n;
     }
+    free(jobs); free(tid);
     if (getenv("MPK_PACK_DBG") && (g_fix || g_fail))
         fprintf(stderr, "[vguard] 提质量重编 %d 帧  仍不达标 %d 帧\n", g_fix, g_fail);
     int rc = mpk_writer_end(w, st);
     free(b); free(fr);
     if (rc) { snprintf(rep, cap, "收尾失败"); return -12; }
-    snprintf(rep, cap, "MJPEG 重编码（%u 帧，%.0f fps，灰度 %u 帧）", nfr, vi->fps, gray_cnt);
+    snprintf(rep, cap, "MJPEG 重编码（%u 帧，%.0f fps，%d 线程，灰度 %u 帧）", nfr, vi->fps, th, gray_cnt);
     return 0;
 }
 
@@ -548,6 +641,8 @@ int mpk_vpack(const char *path, const char *out, const mpk_preset *pr, int lossl
     char err[128] = {0};
     int rc = mpk_video_probe(path, &vi, err, sizeof err);
     if (rc) { snprintf(rep, cap, "%s", err[0] ? err : "探测失败"); return rc; }
+    if (vi.mjpeg && vi.acodec[0] && !lossless)
+        return pack_whole_audio(path, out, &vi, st, rep, cap, cb, ud);
     if (lossless || !vi.mjpeg) return pack_whole(path, out, &vi, st, rep, cap, cb, ud);
     rc = pack_mjpeg(path, out, &vi, pr, st, rep, cap, cb, ud);
     /* 原片本身已经压得很紧时，重编码反而更大 —— 那就别赔画质也别赔体积，直接零误差直通 */
