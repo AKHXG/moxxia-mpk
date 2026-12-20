@@ -173,6 +173,9 @@ the core string (`MPK 4.0 engine / container 1.1 / pure C / zero deps`).
 - **Clear list / auto-retry.** Clear everything or just finished items from the list footer; a failed
   file is retried once in a fresh cache dir before being marked failed.
 
+- **Mirrored output.** When the source folder has subfolders, matching subfolders are created inside the
+  output directory (rows show a 📁 tag); SAF output creates them level by level via `DocumentsContract`.
+
 ## 10. License
 
 MIT — see [LICENSE](LICENSE).
