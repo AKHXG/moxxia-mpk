@@ -153,6 +153,8 @@ typedef struct {
     fr_t    *fr;
     uint32_t nfr, capfr;
     int      mjpeg;
+    int    rot;      /* 0/90/180/270 */
+    double sar;      /* 1.0 默认 */
 } mp4_t;
 
 static const uint8_t *box_find(const uint8_t *b, size_t len, const char *type) {
@@ -221,6 +223,7 @@ static int mp4_samples(mp4_t *m, const uint8_t *stbl, size_t stbl_len, uint32_t 
 
 static int mp4_parse(const uint8_t *b, size_t len, mp4_t *m, char *err, size_t cap) {
     memset(m, 0, sizeof *m);
+    m->sar = 1.0;
     m->b = b; m->len = len;
     const uint8_t *moov = box_find(b, len, "moov");
     if (!moov) { snprintf(err, cap, "没有 moov（不是 MP4/MOV）"); return -1; }
@@ -244,6 +247,18 @@ static int mp4_parse(const uint8_t *b, size_t len, mp4_t *m, char *err, size_t c
         if (!memcmp(mp + pos + 4, "trak", 4)) {
             const uint8_t *tp = mp + pos + 8;
             size_t tl = (size_t)sz - 8;
+            /* tkhd 里的 3x3 矩阵决定显示旋转（手机竖拍 90° 就靠它） */
+            const uint8_t *tk = box_find(tp, tl, "tkhd");
+            if (tk && !m->rot) {
+                const uint8_t *q = tk + 8;
+                int ver = q[0];
+                const uint8_t *mt = ver == 1 ? q + 52 : q + 40;   /* v0: 4+4+4+4+4+4+8+2+2+2+2 = 40；v1: 52 */
+                int32_t a = (int32_t)rb32(mt), bb = (int32_t)rb32(mt + 4);
+                int32_t c = (int32_t)rb32(mt + 12), d = (int32_t)rb32(mt + 16);
+                if (a == 0 && bb != 0) m->rot = bb > 0 ? 90 : 270;
+                else if (a < 0 && d < 0) m->rot = 180;
+                else if (a == 0 && c != 0) m->rot = c > 0 ? 270 : 90;
+            }
             const uint8_t *mdia = box_find(tp, tl, "mdia");
             if (mdia) {
                 uint64_t msz = rb32(mdia);
@@ -270,6 +285,21 @@ static int mp4_parse(const uint8_t *b, size_t len, mp4_t *m, char *err, size_t c
                         memcpy(four, e + 4, 4);
                         /* VisualSampleEntry: 宽高在 entry 起点 + 32/+34 */
                         w = rb16(e + 32); h = rb16(e + 34);
+                        /* VisualSampleEntry 固定 86 字节，子 box 里 pasp 给出像素宽高比 */
+                        {
+                            uint64_t esz = rb32(e);
+                            size_t cp = 86;   /* VisualSampleEntry 固定 86 字节（8+78），子 box 从这开始 */
+                            while (cp + 8 <= (size_t)esz) {
+                                uint64_t csz = rb32(e + cp);
+                                if (csz < 8 || cp + csz > (size_t)esz) break;
+                                if (!memcmp(e + cp + 4, "pasp", 4)) {
+                                    uint32_t hs = rb32(e + cp + 8), vs = rb32(e + cp + 12);
+                                    if (hs && vs) m->sar = (double)hs / (double)vs;
+                                    break;
+                                }
+                                cp += (size_t)csz;
+                            }
+                        }
                     }
                     memcpy(m->vcodec, four, 4);
                     m->w = w; m->h = h;
@@ -314,6 +344,7 @@ int mpk_video_probe(const char *path, mpk_video_info *vi, char *err, size_t cap)
                      (char)(a.codec & 0xFF), (char)((a.codec >> 8) & 0xFF),
                      (char)((a.codec >> 16) & 0xFF), (char)((a.codec >> 24) & 0xFF));
             if (!a.codec) strcpy(vi->vcodec, "MJPG");
+            vi->rot = 0; vi->sar = 1.0;
             rc = 0;
             free(a.fr);
         }
@@ -328,6 +359,9 @@ int mpk_video_probe(const char *path, mpk_video_info *vi, char *err, size_t cap)
             vi->duration = m.timescale ? (double)m.duration / m.timescale : 0;
             vi->fps = (vi->duration > 0 && vi->frames) ? vi->frames / vi->duration : 0;
             vi->mjpeg = m.mjpeg;
+            vi->rot = m.rot; vi->sar = m.sar > 0 ? m.sar : 1.0;
+            /* 探测里报的是「显示后」的宽高：竖拍视频 tkhd 标了 90°，实际看到的是高>宽 */
+            if (vi->rot == 90 || vi->rot == 270) { int t = vi->w; vi->w = vi->h; vi->h = t; }
             rc = 0;
             free(m.fr);
         }
@@ -419,10 +453,33 @@ static int pack_mjpeg(const char *path, const char *out, const mpk_video_info *v
             snprintf(rep, cap, "第 %u 帧 JPEG 解不开", i + 1);
             mpk_writer_abort(w); free(b); free(fr); return -10;
         }
+        /* 按原视频的「显示比例」来：先转正（手机竖拍 90/270），再按像素宽高比纠正，最后才等比缩放 */
+        mpk_img cur; memset(&cur, 0, sizeof cur);
+        if (vi->rot == 90 || vi->rot == 270) {
+            if (mpk_img_rotate90(&im, vi->rot == 90 ? 0 : 1, &cur)) { mpk_img_free(&im); mpk_writer_abort(w); free(b); free(fr); return -3; }
+            mpk_img_free(&im);
+        } else if (vi->rot == 180) {
+            mpk_img t1; memset(&t1, 0, sizeof t1);
+            if (mpk_img_rotate90(&im, 0, &t1)) { mpk_img_free(&im); mpk_writer_abort(w); free(b); free(fr); return -3; }
+            mpk_img_free(&im);
+            if (mpk_img_rotate90(&t1, 0, &cur)) { mpk_img_free(&t1); mpk_writer_abort(w); free(b); free(fr); return -3; }
+            mpk_img_free(&t1);
+        } else { cur = im; memset(&im, 0, sizeof im); }
+
+        if (vi->sar > 0 && fabs(vi->sar - 1.0) > 0.001) {
+            int nw = (int)(cur.w * vi->sar + 0.5);
+            if (nw < 1) nw = 1;
+            if (nw > 8000) nw = 8000;
+            mpk_img fx; memset(&fx, 0, sizeof fx);
+            if (mpk_img_area_resize(&cur, nw, cur.h, &fx)) { mpk_img_free(&cur); mpk_writer_abort(w); free(b); free(fr); return -3; }
+            mpk_img_free(&cur);
+            cur = fx;
+        }
+
         mpk_img fit; memset(&fit, 0, sizeof fit);
-        if (im.w <= pr->max_dim && im.h <= pr->max_dim) { fit = im; memset(&im, 0, sizeof im); }
-        else if (mpk_img_fit(&im, pr->max_dim, &fit)) { mpk_img_free(&im); mpk_writer_abort(w); free(b); free(fr); return -3; }
-        mpk_img_free(&im);
+        if (cur.w <= pr->max_dim && cur.h <= pr->max_dim) { fit = cur; memset(&cur, 0, sizeof cur); }
+        else if (mpk_img_fit(&cur, pr->max_dim, &fit)) { mpk_img_free(&cur); mpk_writer_abort(w); free(b); free(fr); return -3; }
+        mpk_img_free(&cur);
         int use_gray = pr->gray == 1;
         if (pr->gray == 2) {
             long step = (long)fit.w * fit.h / 3000; if (step < 1) step = 1;
@@ -492,5 +549,18 @@ int mpk_vpack(const char *path, const char *out, const mpk_preset *pr, int lossl
     int rc = mpk_video_probe(path, &vi, err, sizeof err);
     if (rc) { snprintf(rep, cap, "%s", err[0] ? err : "探测失败"); return rc; }
     if (lossless || !vi.mjpeg) return pack_whole(path, out, &vi, st, rep, cap, cb, ud);
-    return pack_mjpeg(path, out, &vi, pr, st, rep, cap, cb, ud);
+    rc = pack_mjpeg(path, out, &vi, pr, st, rep, cap, cb, ud);
+    /* 原片本身已经压得很紧时，重编码反而更大 —— 那就别赔画质也别赔体积，直接零误差直通 */
+    if (!rc) {
+        struct stat s1, s2;
+        if (!stat(path, &s1) && !stat(out, &s2) && s2.st_size >= s1.st_size) {
+            remove(out);
+            char note2[512];
+            int rc2 = pack_whole(path, out, &vi, st, rep, cap, cb, ud);
+            if (rc2) return rc2;
+            snprintf(note2, sizeof note2, "%s（原片已压得很紧，改零误差直通）", rep);
+            snprintf(rep, cap, "%s", note2);
+        }
+    }
+    return rc;
 }

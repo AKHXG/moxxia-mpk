@@ -19,6 +19,8 @@ typedef struct {
     double   fps;
     double   duration;       /* 秒 */
     int      mjpeg;          /* 1 = 每帧 JPEG，可自研重压缩 */
+    int      rot;            /* 显示旋转（0/90/180/270），来自 MP4 tkhd 矩阵：手机竖拍常见 */
+    double   sar;            /* 像素宽高比（pasp），1.0 = 方形像素；≠1 说明显示时会被拉伸 */
     uint64_t file_bytes;
     char     note[96];
 } mpk_video_info;

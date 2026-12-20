@@ -34,6 +34,12 @@ void   mpk_set_sharp(double v);   /* 运行时覆盖锐化强度，0 = 关闭 */
    返回 0 成功。 */
 int  mpk_img_fit(const mpk_img *src, int max_dim, mpk_img *dst);
 
+/* 显式目标宽高的面积平均缩放（等比由调用方保证）；同尺寸时直接复制 */
+int  mpk_img_area_resize(const mpk_img *src, int nw, int nh, mpk_img *dst);
+
+/* 90 度旋转，ccw=1 逆时针；宽高互换，用来纠正手机竖拍视频的旋转标记 */
+int  mpk_img_rotate90(const mpk_img *src, int ccw, mpk_img *dst);
+
 /* 从灰度/二值缓冲构造 mpk_img（pix 为 RGB24 输出，调用方负责释放） */
 int  mpk_img_from_gray(const uint8_t *g, int w, int h, int stride, mpk_img *out);
 

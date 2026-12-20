@@ -1054,41 +1054,24 @@ void mpk_img_sharpen(mpk_img *im, double amount) {
     free(tmp);
 }
 
-int mpk_img_fit(const mpk_img *src, int max_dim, mpk_img *dst) {
+/* 面积平均缩放：显式给目标宽高（等比由调用方保证）。nw==w && nh==h 时直接复制 */
+int mpk_img_area_resize(const mpk_img *src, int nw, int nh, mpk_img *dst) {
     if (!src || !src->pix || src->w <= 0 || src->h <= 0) return -1;
     int w = src->w, h = src->h;
-    int mx = w > h ? w : h;
-    if (max_dim <= 0 || mx <= max_dim) {
-        dst->w = w; dst->h = h;
-        dst->pix = (uint8_t *)malloc((size_t)w * h * 3);
-        if (!dst->pix) return -3;
-        memcpy(dst->pix, src->pix, (size_t)w * h * 3);
-        return 0;
-    }
-    double sc = (double)max_dim / mx;
-    int nw = (int)(w * sc + 0.5), nh = (int)(h * sc + 0.5);
     if (nw < 1) nw = 1;
     if (nh < 1) nh = 1;
     dst->w = nw; dst->h = nh;
     dst->pix = (uint8_t *)malloc((size_t)nw * nh * 3);
     if (!dst->pix) return -3;
+    if (nw == w && nh == h) { memcpy(dst->pix, src->pix, (size_t)w * h * 3); return 0; }
 
-    /* 边界只算一次：原来每个输出行都要重算一遍 x 边界，nw*h 次 double 运算白烧 */
     int *xb = (int *)malloc(sizeof(int) * (size_t)(nw + 1));
     int *yb = (int *)malloc(sizeof(int) * (size_t)(nh + 1));
     int *acc = (int *)calloc((size_t)nw * 3, sizeof(int));
     int *cnt = (int *)calloc((size_t)nw, sizeof(int));
     if (!xb || !yb || !acc || !cnt) { free(xb); free(yb); free(acc); free(cnt); free(dst->pix); dst->pix = NULL; return -3; }
-    for (int x = 0; x <= nw; x++) {
-        int v = (int)((double)x * w / nw + 0.5);
-        if (v > w) v = w;
-        xb[x] = v;
-    }
-    for (int y = 0; y <= nh; y++) {
-        int v = (int)((double)y * h / nh + 0.5);
-        if (v > h) v = h;
-        yb[y] = v;
-    }
+    for (int x = 0; x <= nw; x++) { int v = (int)((double)x * w / nw + 0.5); if (v > w) v = w; xb[x] = v; }
+    for (int y = 0; y <= nh; y++) { int v = (int)((double)y * h / nh + 0.5); if (v > h) v = h; yb[y] = v; }
 
     for (int y = 0; y < nh; y++) {
         int y0 = yb[y], y1 = yb[y + 1];
@@ -1119,7 +1102,36 @@ int mpk_img_fit(const mpk_img *src, int max_dim, mpk_img *dst) {
         }
     }
     free(xb); free(yb); free(acc); free(cnt);
-    /* 反锐化不在这里做：调用方（encode_one）知道是否已经缩过，只做一次，避免双重锐化 */
+    return 0;
+}
+
+int mpk_img_fit(const mpk_img *src, int max_dim, mpk_img *dst) {
+    if (!src || !src->pix || src->w <= 0 || src->h <= 0) return -1;
+    int w = src->w, h = src->h;
+    int mx = w > h ? w : h;
+    if (max_dim <= 0 || mx <= max_dim) return mpk_img_area_resize(src, w, h, dst);
+    double sc = (double)max_dim / mx;
+    int nw = (int)(w * sc + 0.5), nh = (int)(h * sc + 0.5);
+    return mpk_img_area_resize(src, nw, nh, dst);
+}
+
+/* 90 度旋转：ccw=1 逆时针，0 顺时针。宽高互换，像素跟着转，比例不变 */
+int mpk_img_rotate90(const mpk_img *src, int ccw, mpk_img *dst) {
+    if (!src || !src->pix || src->w <= 0 || src->h <= 0) return -1;
+    int w = src->w, h = src->h;
+    dst->w = h; dst->h = w;
+    dst->pix = (uint8_t *)malloc((size_t)w * h * 3);
+    if (!dst->pix) return -3;
+    for (int y = 0; y < h; y++) {
+        for (int x = 0; x < w; x++) {
+            const uint8_t *p = src->pix + ((size_t)y * w + x) * 3;
+            /* 顺时针：dst(h-1-y, x)；逆时针：dst(y, w-1-x) */
+            int nx = ccw ? y : (h - 1 - y);
+            int ny = ccw ? (w - 1 - x) : x;
+            uint8_t *o = dst->pix + ((size_t)ny * h + nx) * 3;
+            o[0] = p[0]; o[1] = p[1]; o[2] = p[2];
+        }
+    }
     return 0;
 }
 
