@@ -303,3 +303,11 @@ MIT — see [LICENSE](LICENSE).
   `cannot open PDF rc=-1 (open() errno=13 (Permission denied))`; on Android an -11 additionally retries once
   from a copy in the app's private cache (for devices where Java can read but native `open()` gets EACCES)
   and labels the row "retried from internal cache" on success.
+- **4.28 the real culprit: `canRead()` lies.** The 4.27 error message gave it away — not only did the
+  engine's `open()` fail with `errno=13`, even Java's `FileInputStream` got `EACCES`, yet the 4.26
+  `canRead()` pre-flight passed. That is Android 11's FUSE: `stat()`/`canRead()` only look at permission
+  bits and still return true without scoped-storage grants; the actual `open()` is what gets denied. Every
+  readability check now does a **real 1-byte read**, and source acquisition degrades in three steps —
+  read in place → look the file up in `MediaStore` and stage its `content://` stream into the app cache
+  (plain `READ_EXTERNAL_STORAGE` is enough) → throw a fully detailed error. The pre-flight no longer blocks:
+  it offers "open all-files access", "continue (auto staging)", or "cancel".
