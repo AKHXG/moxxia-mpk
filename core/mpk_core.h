@@ -90,6 +90,8 @@ int  mpk_meta_get(const char *path, mpk_meta *m);
 /* 只读元数据（不读数据块），data/len 为 NULL/0 */
 int  mpk_index_entry(const char *path, uint32_t idx, mpk_entry *e);
 int  mpk_page_count(const char *path);
+const char *mpk_sha_engine_name(void);
+int  mpk_extract_page_file(const char *path, uint32_t idx, const char *out, uint64_t *len_out);
 int  mpk_read_page(const char *path, uint32_t idx, void **out, uint64_t *len,
                    uint32_t *w, uint32_t *h, uint8_t *codec, uint8_t *cs,
                    uint16_t *dpi, uint32_t *page_id);

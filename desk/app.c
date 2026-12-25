@@ -658,6 +658,12 @@ static void handle(int fd) {
         send_str(fd, 200, "application/json; charset=utf-8", "{\"ok\":true}");
         return;
     }
+    if (!strcmp(path, "/api/engine")) {
+        char b[512];
+        snprintf(b, sizeof b, "{\"ok\":true,\"engine\":\"%s\"}", mpk_sha_engine_name());
+        send_str(fd, 200, "application/json; charset=utf-8", b);
+        return;
+    }
     if (!strcmp(path, "/api/stat")) {
         char f[2048] = {0};
         if (query) { char *p = strstr(query, "p="); if (p) { char *amp = strchr(p, '&'); if (amp) *amp = 0; snprintf(f, sizeof f, "%s", p + 2); } }

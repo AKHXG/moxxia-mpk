@@ -278,3 +278,13 @@ MIT — see [LICENSE](LICENSE).
   peak RSS still 1.9 MB, `cmp` byte-identical.
 - **Optimisation notes published.** `docs/优化清单.md` lists all 29 optimisations grouped by
   quality / size / speed / memory / integrity / video, each with measured numbers and report section.
+- **4.25 validation in one pass, engine made visible.** `mpk_writer_end` used to read the payload twice
+  (per-page CRC32, then a whole-file pass for SHA-256); it now walks the file once in layout order and emits
+  both the page CRCs and the whole-file SHA. Two bugs surfaced and were fixed on the way: the 16-byte
+  alignment padding between pages was skipped by the hash (symptom: everything OK except "whole-file
+  SHA-256 mismatch"), and deduplicated pages were fed to the hash more than once (a shared block is stored
+  once but visited by several pages). New `mpk_sha_engine_name()` is surfaced by `mpk info`, the Android
+  settings card and the desktop header, so you can see whether `x86 SHA-NI` / `ARMv8 SHA2` is actually in
+  use or the portable C path took over. Measured: PDF 71.74 MB / 35 pages → 6.60 MB in 3.0 s, level 4 OK;
+  dedup sample level 4 OK; 1.56 GB MP4 pass-through 8.4 s, `verify --level 4` 3.7 s, peak RSS 1.9 MB,
+  `cmp` byte-identical.

@@ -276,6 +276,10 @@ int mpk_writer_end(mpk_writer *w, mpk_stats *st) {
     uint64_t payload_len = w->pos - w->payload_off;
     uint64_t index_off = w->pos;
     uint64_t index_len = 16 + (uint64_t)w->entry_size * n;
+    uint64_t bak_off = index_off + index_len;
+    uint64_t total_len = bak_off + index_len + FOOT_SIZE + HDR_SIZE;
+    uint64_t foot_at = total_len - HDR_SIZE - FOOT_SIZE;
+
     uint8_t *idx = (uint8_t *)malloc((size_t)index_len);
     if (!idx) { mpk_writer_abort(w); return -3; }
     memcpy(idx, "MPKI", 4);
@@ -292,52 +296,16 @@ int mpk_writer_end(mpk_writer *w, mpk_stats *st) {
         p[15] = w->ents[i].cs;
         put64(p + 16, w->offs[i] - w->payload_off);
         put64(p + 24, w->ents[i].len);
-        put32(p + 32, 0);          /* crc 由数据重算需要读回，写入时已算：见下 */
+        put32(p + 32, 0);          /* 下面读回算出 */
         put32(p + 36, 0);
         if (w->entry_size == ENTRY_SHA) memcpy(p + 40, w->hashes[i], 32);
     }
-    /* 逐页 CRC：分块读回（大文件不再整块 malloc，几 GB 的直通视频也不会顶爆内存） */
-    {
-        const size_t CH = 1u << 20;
-        uint8_t *buf = (uint8_t *)malloc(CH);
-        if (!buf) { free(idx); mpk_writer_abort(w); return -3; }
-        for (uint32_t i = 0; i < n; i++) {
-            uint8_t *p = idx + 16 + (uint64_t)w->entry_size * i;
-            if (w->ents[i].len == 0) { put32(p + 32, mpk_crc32(0, "", 0)); continue; }
-            if (fseek(w->f, (long)w->offs[i], SEEK_SET)) { free(buf); free(idx); mpk_writer_abort(w); return -2; }
-            uint32_t crc = 0;
-            uint64_t left = w->ents[i].len;
-            while (left) {
-                size_t want = left < CH ? (size_t)left : CH;
-                if (fread(buf, 1, want, w->f) != want) { free(buf); free(idx); mpk_writer_abort(w); return -2; }
-                crc = mpk_crc32(crc, buf, want);
-                left -= want;
-            }
-            put32(p + 32, crc);
-        }
-        free(buf);
-    }
-    if (fseek(w->f, (long)index_off, SEEK_SET) || write_all(w->f, idx, (size_t)index_len)) {
+
+    /* 尾部头副本：除 64..96 的 SHA 区外全部确定，先按最终值构造 */
+    uint8_t hdr2[HDR_SIZE];
+    if (fseek(w->f, 0, SEEK_SET) || fread(hdr2, 1, HDR_SIZE, w->f) != HDR_SIZE) {
         free(idx); mpk_writer_abort(w); return -2;
     }
-    /* 索引写两份：主索引之后紧跟一份完全相同的备份索引。
-       主索引区被破坏（磁盘坏块/截断/误改）时仍能完整读出。 */
-    uint64_t bak_off = index_off + index_len;
-    if (write_all(w->f, idx, (size_t)index_len)) { free(idx); mpk_writer_abort(w); return -2; }
-    free(idx);
-
-    uint64_t total_len = bak_off + index_len + FOOT_SIZE + HDR_SIZE;
-    uint8_t foot[FOOT_SIZE];
-    memset(foot, 0, sizeof foot);
-    memcpy(foot, MPK_TRAIL_MAGIC, 4);
-    put64(foot + 4, index_off);
-    put64(foot + 12, index_len);
-    put32(foot + 20, n);
-    put64(foot + 28, total_len);
-    if (write_all(w->f, foot, FOOT_SIZE)) { mpk_writer_abort(w); return -2; }
-
-    uint8_t hdr2[HDR_SIZE];
-    if (fseek(w->f, 0, SEEK_SET) || fread(hdr2, 1, HDR_SIZE, w->f) != HDR_SIZE) { mpk_writer_abort(w); return -2; }
     put64(hdr2 + 12, index_off);
     put64(hdr2 + 20, index_len);
     put64(hdr2 + 28, w->payload_off);
@@ -348,60 +316,110 @@ int mpk_writer_end(mpk_writer *w, mpk_stats *st) {
     put32(hdr2 + 112, MPK_H2_DUAL_IDX | MPK_H2_TAIL_HDR);
     put32(hdr2 + 56, w->fps_milli);
     put32(hdr2 + 60, mpk_crc32(0, hdr2, 60));
-    if (fseek(w->f, 0, SEEK_SET) || write_all(w->f, hdr2, HDR_SIZE)) { mpk_writer_abort(w); return -2; }
 
-    /* 索引 CRC 与全文件 SHA 一起做：读一遍索引区 + 全文件 */
-    uint8_t *idx2 = (uint8_t *)malloc((size_t)index_len);
-    if (!idx2) { mpk_writer_abort(w); return -3; }
-    if (fseek(w->f, (long)index_off, SEEK_SET) || fread(idx2, 1, (size_t)index_len, w->f) != index_len) {
-        free(idx2); mpk_writer_abort(w); return -2;
-    }
-    put32(foot + 24, mpk_crc32(0, idx2, (size_t)index_len));
-    put32(foot + 36, mpk_crc32(0, foot, 36));
-    free(idx2);
-    if (fseek(w->f, (long)(total_len - HDR_SIZE - FOOT_SIZE), SEEK_SET) || write_all(w->f, foot, FOOT_SIZE)) {
-        mpk_writer_abort(w); return -2;
-    }
-    /* 文件末尾再存一份完整头：开头 128 字节被破坏时靠这份还原 */
-    put64(hdr2 + 96, bak_off);
-    put64(hdr2 + 104, index_len);
-    put32(hdr2 + 112, MPK_H2_DUAL_IDX | MPK_H2_TAIL_HDR);
-    {
-        uint8_t hc[HDR_SIZE];
-        memcpy(hc, hdr2, HDR_SIZE);
-        if (fseek(w->f, (long)(total_len - HDR_SIZE), SEEK_SET) || write_all(w->f, hc, HDR_SIZE)) {
-            mpk_writer_abort(w); return -2;
-        }
+    /* 头与 payload 之间那段（文件名 + 16 字节对齐填充）原样参与哈希 */
+    uint32_t gap = (uint32_t)(w->payload_off - HDR_SIZE);
+    uint8_t *gape = (uint8_t *)malloc(gap ? gap : 1);
+    if (!gape) { free(idx); mpk_writer_abort(w); return -3; }
+    if (gap && (fseek(w->f, HDR_SIZE, SEEK_SET) || fread(gape, 1, gap, w->f) != gap)) {
+        free(gape); free(idx); mpk_writer_abort(w); return -2;
     }
 
-    uint8_t sha[32];
-    int  have_sha = 0;
-    {
-        void *ctx = malloc(SHA_CTX_BYTES);
-        if (ctx) {
-            mpk_sha256_init(ctx);
-            uint8_t buf[65536];
-            if (fseek(w->f, 0, SEEK_SET) == 0) {
-                uint64_t left = total_len, at = 0;
-                while (left) {
-                    size_t want = left > sizeof(buf) ? sizeof(buf) : (size_t)left;
-                    size_t got = fread(buf, 1, want, w->f);
-                    if (!got) break;
-                    mpk_sha_zero_hdr(buf, at, got, total_len);
-                    mpk_sha256_update(ctx, buf, got);
-                    at += got; left -= got;
+    /* 一趟读完 payload：页级 CRC32 与全文件 SHA-256 一起算（不再整文件读两遍） */
+    void *ctx = malloc(SHA_CTX_BYTES);
+    uint8_t *buf = (uint8_t *)malloc(1u << 20);
+    if (!ctx || !buf) { free(ctx); free(buf); free(gape); free(idx); mpk_writer_abort(w); return -3; }
+    mpk_sha256_init(ctx);
+    mpk_sha256_update(ctx, hdr2, HDR_SIZE);
+    if (gap) mpk_sha256_update(ctx, gape, gap);
+    free(gape);
+    /* 按文件顺序扫 payload（含页间 16 字节对齐填充），一趟算完全文件 SHA 与页 CRC */
+    uint64_t pend = w->payload_off + payload_len;
+    uint64_t cur = w->payload_off;
+    const size_t CH = 1u << 20;
+    for (uint32_t i = 0; i < n; i++) {
+        uint8_t *p = idx + 16 + (uint64_t)w->entry_size * i;
+        uint64_t off = w->offs[i], len = w->ents[i].len;
+        if (len == 0) { put32(p + 32, mpk_crc32(0, "", 0)); continue; }
+        uint32_t crc = 0;
+        if (off >= cur) {
+            uint64_t pad = off - cur;
+            if (pad) {
+                if (fseek(w->f, (long)cur, SEEK_SET)) { free(buf); free(ctx); free(idx); mpk_writer_abort(w); return -2; }
+                while (pad) {
+                    size_t want = pad < CH ? (size_t)pad : CH;
+                    if (fread(buf, 1, want, w->f) != want) { free(buf); free(ctx); free(idx); mpk_writer_abort(w); return -2; }
+                    mpk_sha256_update(ctx, buf, want);
+                    pad -= want;
                 }
             }
-            mpk_sha256_final(ctx, sha);
-            free(ctx);
-            have_sha = 1;
+            if (fseek(w->f, (long)off, SEEK_SET)) { free(buf); free(ctx); free(idx); mpk_writer_abort(w); return -2; }
+            uint64_t left = len;
+            while (left) {
+                size_t want = left < CH ? (size_t)left : CH;
+                if (fread(buf, 1, want, w->f) != want) { free(buf); free(ctx); free(idx); mpk_writer_abort(w); return -2; }
+                crc = mpk_crc32(crc, buf, want);
+                mpk_sha256_update(ctx, buf, want);
+                left -= want;
+            }
+            cur = off + len;
+        } else {
+            /* 去重页：这块字节在文件里已经扫过一次，只单独算它的 CRC，不再喂哈希 */
+            if (fseek(w->f, (long)off, SEEK_SET)) { free(buf); free(ctx); free(idx); mpk_writer_abort(w); return -2; }
+            uint64_t left = len;
+            while (left) {
+                size_t want = left < CH ? (size_t)left : CH;
+                if (fread(buf, 1, want, w->f) != want) { free(buf); free(ctx); free(idx); mpk_writer_abort(w); return -2; }
+                crc = mpk_crc32(crc, buf, want);
+                left -= want;
+            }
+        }
+        put32(p + 32, crc);
+    }
+    if (cur < pend) {          /* 末尾可能还有对齐填充 */
+        uint64_t left = pend - cur;
+        if (fseek(w->f, (long)cur, SEEK_SET)) { free(buf); free(ctx); free(idx); mpk_writer_abort(w); return -2; }
+        while (left) {
+            size_t want = left < CH ? (size_t)left : CH;
+            if (fread(buf, 1, want, w->f) != want) { free(buf); free(ctx); free(idx); mpk_writer_abort(w); return -2; }
+            mpk_sha256_update(ctx, buf, want);
+            left -= want;
         }
     }
-    if (have_sha) {
-        memcpy(hdr2 + 64, sha, 32);
-        if (fseek(w->f, 0, SEEK_SET) == 0) write_all(w->f, hdr2, HDR_SIZE);
-        if (fseek(w->f, (long)(total_len - HDR_SIZE), SEEK_SET) == 0) write_all(w->f, hdr2, HDR_SIZE);
+    free(buf);
+
+    /* 索引两份内容完全相同，都要进哈希 */
+    mpk_sha256_update(ctx, idx, (size_t)index_len);
+    mpk_sha256_update(ctx, idx, (size_t)index_len);
+
+    uint8_t foot[FOOT_SIZE];
+    memset(foot, 0, sizeof foot);
+    memcpy(foot, MPK_TRAIL_MAGIC, 4);
+    put64(foot + 4, index_off);
+    put64(foot + 12, index_len);
+    put32(foot + 20, n);
+    put32(foot + 24, mpk_crc32(0, idx, (size_t)index_len));
+    put64(foot + 28, total_len);
+    put32(foot + 36, mpk_crc32(0, foot, 36));
+    mpk_sha256_update(ctx, foot, FOOT_SIZE);
+    mpk_sha256_update(ctx, hdr2, HDR_SIZE);     /* 尾部头副本（SHA 区仍是零） */
+
+    uint8_t sha[32];
+    mpk_sha256_final(ctx, sha);
+    free(ctx);
+    memcpy(hdr2 + 64, sha, 32);
+
+    /* 一次性落盘：主索引 + 备份索引 + 尾部 + 头两份 */
+    if (fseek(w->f, (long)index_off, SEEK_SET) ||
+        write_all(w->f, idx, (size_t)index_len) ||
+        write_all(w->f, idx, (size_t)index_len)) {
+        free(idx); mpk_writer_abort(w); return -2;
     }
+    free(idx);
+    if (fseek(w->f, (long)foot_at, SEEK_SET) || write_all(w->f, foot, FOOT_SIZE)) { mpk_writer_abort(w); return -2; }
+    if (fseek(w->f, (long)(total_len - HDR_SIZE), SEEK_SET) || write_all(w->f, hdr2, HDR_SIZE)) { mpk_writer_abort(w); return -2; }
+    if (fseek(w->f, 0, SEEK_SET) || write_all(w->f, hdr2, HDR_SIZE)) { mpk_writer_abort(w); return -2; }
+
     fclose(w->f);
     w->f = NULL;
 

@@ -265,6 +265,22 @@ static int sha_hw_ok(void) {
     return sha_hw;
 }
 
+/* 给 CLI / App 显示用：当前实际生效的哈希引擎 */
+const char *mpk_sha_engine_name(void) {
+    if (getenv("MPK_NOSHA")) return "C portable (MPK_NOSHA)";
+#ifdef HAVE_SHA_X86
+    if (__builtin_cpu_supports("sha"))
+        return sha_hw_ok() == 1 ? "x86 SHA-NI (hardware)" : "C portable (SHA-NI self-test failed)";
+    return "C portable (no SHA-NI on this CPU)";
+#elif defined(HAVE_SHA_ARM)
+    if (getauxval(AT_HWCAP) & (1ul << 6))
+        return sha_hw_ok() == 1 ? "ARMv8 SHA2 (hardware)" : "C portable (SHA2 self-test failed)";
+    return "C portable (no SHA2 on this CPU)";
+#else
+    return sha_hw_ok() == 1 ? "hardware" : "C portable";
+#endif
+}
+
 /* 批量压缩整块（nb 个 64 字节块，要求 p 已 64 字节对齐无关，硬件版用 loadu） */
 static void sha_blocks(sha_ctx *c, const uint8_t *p, size_t nb) {
 #ifdef HAVE_SHA_X86

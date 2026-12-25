@@ -241,6 +241,7 @@ static int cmd_info(int argc, char **argv) {
     human(h.src_size, a, sizeof a); human((uint64_t)sz, b, sizeof b);
     printf("原始大小      %s\n", a);
     printf("MPK 大小      %s\n", b);
+    printf("哈希引擎      %s\n", mpk_sha_engine_name());
     printf("压缩比        %.2f%%\n", h.src_size ? 100.0 * sz / h.src_size : 0);
     printf("标志          %s%s%s\n", (h.flags & MPK_FLAG_PAGE_SHA) ? "PAGE_SHA " : "",
            (h.flags & MPK_FLAG_DEDUP) ? "DEDUP " : "", (h.flags & 0xfffffffc) ? "?" : "");
@@ -387,7 +388,7 @@ static int cmd_vcmp(int argc, char **argv) {
 
 int main(int argc, char **argv) {
     if (argc < 2 || !strcmp(argv[1], "help") || !strcmp(argv[1], "--help") || !strcmp(argv[1], "-h")) {
-        printf("墨匣 MPK 命令行 4.23（纯 C 零依赖，Linux / macOS / Windows-MSYS）\n"
+        printf("墨匣 MPK 命令行 4.25（纯 C 零依赖，Linux / macOS / Windows-MSYS）\n"
                "\n"
                "用法：\n"
                "  mpk pack <输入.pdf|目录> [输出.mpk|输出目录] [选项]\n"

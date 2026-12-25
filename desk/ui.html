@@ -96,8 +96,9 @@ pre{background:rgba(255,255,255,.75);border:1px solid var(--line);border-radius:
   <header>
     <div class="logo">墨</div>
     <div>
-      <h1>墨匣 <span style="font-size:12px;color:var(--ink2)">桌面版 5.9</span></h1>
+      <h1>墨匣 <span style="font-size:12px;color:var(--ink2)">桌面版 6.0</span></h1>
       <div class="sub">漫画 / 扫描 PDF · 极限压缩 · 批量 · 容器浏览 · Aster 包查看</div>
+      <div class="sub" id="engine" style="opacity:.75"></div>
     </div>
     <nav>
       <button class="on" data-t="pack">压缩</button>
@@ -331,6 +332,13 @@ async function startPack() {
   tick();
 }
 async function stopPack() { await fetch('/api/cancel'); }
+
+fetch('/api/engine').then(r => r.json()).then(r => {
+  if (!r || !r.ok) return;
+  const hw = /hardware/.test(r.engine);
+  document.getElementById('engine').textContent =
+    '哈希通道：' + (hw ? '硬件加速已启用（' : '纯 C 兜底（') + r.engine + '）';
+}).catch(() => {});
 
 let timer = null;
 async function tick() {
