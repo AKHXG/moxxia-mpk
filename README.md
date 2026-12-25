@@ -288,3 +288,12 @@ MIT — see [LICENSE](LICENSE).
   use or the portable C path took over. Measured: PDF 71.74 MB / 35 pages → 6.60 MB in 3.0 s, level 4 OK;
   dedup sample level 4 OK; 1.56 GB MP4 pass-through 8.4 s, `verify --level 4` 3.7 s, peak RSS 1.9 MB,
   `cmp` byte-identical.
+- **4.26 Android "every file failed" fix + pre-flight checks.** The report was 10 files / 954.9 MB all
+  failing with a truncated "retry failed: /storage/emulated/0/…". Root cause: sources were opened only via
+  `contentResolver.openInputStream(uri)`, but files added through the path browser carry `file://` URIs,
+  which throw `EACCES` under Android 11 scoped storage; on top of that every source was first copied into
+  the internal cache (a 403 MB file can easily run out of space). Now `file://` is read in place, only
+  `content://` is staged (with a free-space check); the full failure reason is kept (tap a row for the whole
+  text / copy it) and written to `墨匣失败清单.txt`; and before a batch starts three pre-flight checks run —
+  a real write probe in the output folder, a read check on the sources, and a cache-space check — each one
+  failing with a dialog that offers the actual fix instead of a silent all-fail.
