@@ -191,6 +191,16 @@ static int cmd_pack(int argc, char **argv) {
 
     const char *op = out;
     char tmp[4096];
+    if (!op && outdir) {          /* 单文件也认 --outdir：放进去，名字不变 */
+        const char *base = strrchr(in, '/');
+        base = base ? base + 1 : in;
+        snprintf(tmp, sizeof tmp, "%s/%s", outdir, base);
+        char *dot = strrchr(tmp, '.');
+        if (dot && dot > tmp + strlen(outdir)) *dot = 0;
+        strncat(tmp, ".mpk", sizeof tmp - strlen(tmp) - 1);
+        mkdirs(outdir);
+        op = tmp;
+    }
     if (!op) {
         snprintf(tmp, sizeof tmp, "%s", in);
         char *dot = strrchr(tmp, '.');

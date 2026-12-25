@@ -269,3 +269,12 @@ MIT — see [LICENSE](LICENSE).
   container is discarded).
 - **MJPEG cap.** Frame-table parsing still needs the whole file, so MJPEG inputs above 512 MB now refuse
   with "use lossless pass-through" instead of being OOM-killed on a phone.
+
+- **4.24 hashing speed-up.** With memory already at 1.9 MB, the pass-through bottleneck became pure compute:
+  CRC32 moved to slice-by-8 (346 → **1835 MB/s**) and SHA-256 now uses x86 SHA-NI / ARMv8 SHA2
+  (163 → **1345 MB/s**, with a boot self-test that silently falls back to C; `MPK_NOSHA=1` forces C),
+  while the C path itself got a copy-free 64-round unroll (163 → 249 MB/s). A 1.56 GB MP4 pass-through
+  now takes **7.5 s** (≈24 s at that size before), `verify --level 4` **3.39 s**, `vextract` **2.96 s**,
+  peak RSS still 1.9 MB, `cmp` byte-identical.
+- **Optimisation notes published.** `docs/优化清单.md` lists all 29 optimisations grouped by
+  quality / size / speed / memory / integrity / video, each with measured numbers and report section.
