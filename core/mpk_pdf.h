@@ -21,6 +21,8 @@ typedef struct {
 
 /* 打开（整体读入内存）。返回 0 成功。 */
 int  mpk_pdf_open(mpk_pdf **out, const char *path);
+/* 打开失败的具体原因（阶段 + errno），仅在 mpk_pdf_open 返回非 0 后有效 */
+const char *mpk_pdf_last_error(void);
 /* 告诉解码器"页面最长边只需要 max_dim"，JPEG 会在 DCT 域直接降一半，省时省内存 */
 void mpk_pdf_set_maxdim(mpk_pdf *d, int max_dim);
 

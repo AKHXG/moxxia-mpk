@@ -297,3 +297,9 @@ MIT — see [LICENSE](LICENSE).
   text / copy it) and written to `墨匣失败清单.txt`; and before a batch starts three pre-flight checks run —
   a real write probe in the output folder, a read check on the sources, and a cache-space check — each one
   failing with a dialog that offers the actual fix instead of a silent all-fail.
+- **4.27 open failures are now pinpointable, with an automatic fallback.** After 4.26 the remaining failure
+  was "engine -11: cannot open PDF, rc=-1", and rc=-1 alone cannot tell permission denied from missing file
+  or a short read. `mpk_pdf_open` now records the failing stage and errno, so the report reads
+  `cannot open PDF rc=-1 (open() errno=13 (Permission denied))`; on Android an -11 additionally retries once
+  from a copy in the app's private cache (for devices where Java can read but native `open()` gets EACCES)
+  and labels the row "retried from internal cache" on success.

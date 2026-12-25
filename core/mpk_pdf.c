@@ -3,6 +3,8 @@
 #include "mpk_pdf.h"
 #include "mpk_inflate.h"
 #include <stdio.h>
+#include <errno.h>
+#include <string.h>
 #include <unistd.h>
 #include <fcntl.h>
 #include <sys/mman.h>
@@ -873,16 +875,33 @@ static int dbg_rss(void) {
 }
 static int g_smask = 1;   /* 1 = 透明页直通合成到白底 */
 
+/* 打开失败时留一份可读的原因（阶段 + errno），给上层拼提示用 */
+static int  g_fail_stage = 0;     /* 1=open 2=fstat/size 3=read 4=头不是 PDF */
+static int  g_fail_errno = 0;
+const char *mpk_pdf_last_error(void) {
+    static char b[160];
+    const char *st = g_fail_stage == 1 ? "open()" : g_fail_stage == 2 ? "fstat/空文件" :
+                     g_fail_stage == 3 ? "读取不满" : g_fail_stage == 4 ? "文件头不是 %PDF" : "未知";
+    if (g_fail_errno)
+        snprintf(b, sizeof b, "%s errno=%d (%s)", st, g_fail_errno, strerror(g_fail_errno));
+    else
+        snprintf(b, sizeof b, "%s", st);
+    return b;
+}
+
 int mpk_pdf_open(mpk_pdf **out, const char *path) {
     {   /* 环境变量开关：MPK_SMASK=0 关闭透明页直通（交给外部渲染器） */
         static int env_done = 0;
         if (!env_done) { env_done = 1; const char *e = getenv("MPK_SMASK"); if (e) g_smask = atoi(e) ? 1 : 0; }
     }
     /* 用 mmap 而不是整读文件：几百 MB 的漫画 PDF 不会占满内存 */
+    g_fail_stage = 0; g_fail_errno = 0;
     int fd = open(path, O_RDONLY);
-    if (fd < 0) return -1;
+    if (fd < 0) { g_fail_stage = 1; g_fail_errno = errno; return -1; }
     struct stat sb;
-    if (fstat(fd, &sb) || sb.st_size <= 0) { close(fd); return -1; }
+    if (fstat(fd, &sb) || sb.st_size <= 0) {
+        g_fail_stage = 2; g_fail_errno = errno; close(fd); return -1;
+    }
     size_t n = (size_t)sb.st_size;
     uint8_t *buf = (uint8_t *)mmap(NULL, n, PROT_READ, MAP_PRIVATE, fd, 0);
     int mapped = (buf != MAP_FAILED);
@@ -895,7 +914,7 @@ int mpk_pdf_open(mpk_pdf **out, const char *path) {
             if (r <= 0) break;
             got += (size_t)r;
         }
-        if (got != n) { free(buf); close(fd); return -1; }
+        if (got != n) { g_fail_stage = 3; g_fail_errno = errno; free(buf); close(fd); return -1; }
     }
     close(fd);
 

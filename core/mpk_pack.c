@@ -299,7 +299,7 @@ int mpk_pack_pdf_threads(const char *pdf_path, const char *out_path, const mpk_p
                          mpk_progress_fn cb, void *ud) {
     mpk_pdf *d0 = NULL;
     int rc = mpk_pdf_open(&d0, pdf_path);
-    if (rc) { if (rep) snprintf(rep, cap, "打开 PDF 失败 rc=%d", rc); return -11; }
+    if (rc) { if (rep) snprintf(rep, cap, "打开 PDF 失败 rc=%d（%s）", rc, mpk_pdf_last_error()); return -11; }
     mpk_pdf_set_maxdim(d0, pr->max_dim);
     int n = mpk_pdf_page_count(d0);
     if (n <= 0) { mpk_pdf_close(d0); if (rep) snprintf(rep, cap, "PDF 没有页面"); return -11; }
@@ -522,7 +522,7 @@ int mpk_pack_pdf_target(const char *pdf_path, const char *out_path, uint64_t tar
                         char *rep, size_t cap, mpk_progress_fn cb, void *ud) {
     mpk_pdf *d = NULL;
     int rc = mpk_pdf_open(&d, pdf_path);
-    if (rc) { if (rep) snprintf(rep, cap, "打开 PDF 失败 rc=%d", rc); return -11; }
+    if (rc) { if (rep) snprintf(rep, cap, "打开 PDF 失败 rc=%d（%s）", rc, mpk_pdf_last_error()); return -11; }
     int n = mpk_pdf_page_count(d);
     if (n <= 0) { mpk_pdf_close(d); if (rep) snprintf(rep, cap, "PDF 没有页面"); return -11; }
     if (!target_bytes) target_bytes = 1;
