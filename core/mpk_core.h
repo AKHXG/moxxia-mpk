@@ -26,6 +26,7 @@ extern "C" {
 #define MPK_CODEC_PNG  2
 #define MPK_CODEC_RAW  3
 #define MPK_CODEC_DEFLATE 4   /* zlib 压缩的 8bit 行优先像素；索引里的 cs 字段 = 通道数(1/3) */
+#define MPK_CODEC_ZLIB_FILE 5 /* zlib 压缩的普通文件条目（文本等）；width 存原始字节数，非像素页 */
 /* colorspace */
 #define MPK_CS_GRAY 0
 #define MPK_CS_RGB  1
